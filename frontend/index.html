@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="da">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Glyph</title>
+    <!-- Installable on a phone (push-only worker, public/sw.js). theme-color is the dark page
+         background (--bg in index.css), the same hex as manifest.webmanifest. -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#1a1b26" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <!-- Before the first paint: the last theme's tokens and the motion level, from this device's cache
+         (src/themes/useTheme.ts, src/motion/useMotion.ts write it). Without this a light theme
+         reloads as a dark frame first — the :root defaults are Tokyo Night — until the bundle runs.
+         Settings still decides once it loads; this is only the same-device guess. -->
+    <script>
+      try {
+        var r = document.documentElement, s = window.localStorage;
+        var t = JSON.parse(s.getItem('glyph-ui-theme-tokens') || 'null');
+        if (t && typeof t.id === 'string' && t.tokens && typeof t.tokens === 'object') {
+          r.setAttribute('data-theme', t.id);
+          r.setAttribute('data-style', t.style === 'soft' ? 'soft' : 'sharp');
+          r.style.colorScheme = t.dark ? 'dark' : 'light';
+          for (var k in t.tokens) if (k.indexOf('--') === 0) r.style.setProperty(k, String(t.tokens[k]));
+        }
+        var m = s.getItem('glyph-ui-motion');
+        var os = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        r.setAttribute('data-motion', m === 'off' ? 'off' : m === 'reduced' || os ? 'reduced' : 'full');
+      } catch (e) { /* storage blocked or a bad cache: the :root defaults stand */ }
+    </script>
+    <!-- JetBrains Mono is the only typeface the UI uses (spec §1.1); preload it so first paint
+         doesn't flash a fallback font. The italic face loads lazily, on first use. -->
+    <link rel="preload" href="/fonts/JetBrainsMono-Variable.woff2" as="font" type="font/woff2" crossorigin />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

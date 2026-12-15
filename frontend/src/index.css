@@ -1,0 +1,186 @@
+@import "tailwindcss";
+@plugin "@tailwindcss/typography";
+
+/* JetBrains Mono, shipped with Glyph (spec §1.1) — never a CDN, Glyph runs offline and over the LAN.
+   Both files are variable fonts (weight 100–800); one @font-face per style is enough for the whole range.
+   The file names carry no brackets (upstream's end in a bracketed wght axis tag; SOURCE.txt maps them): the build percent-encodes
+   them in this CSS but not in index.html's preload, and the two then never match — a double download. */
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Variable.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Variable-Italic.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: italic;
+  font-display: swap;
+}
+
+/* Square corners everywhere (spec §1.3): Tailwind's whole radius scale is 0. The few truly round
+   things (status dots) use rounded-full, which is not on this scale. */
+@theme {
+  --radius: 0; --radius-xs: 0; --radius-sm: 0; --radius-md: 0; --radius-lg: 0;
+  --radius-xl: 0; --radius-2xl: 0; --radius-3xl: 0; --radius-4xl: 0;
+}
+
+/* THE TOKENS. The values below are Tokyo Night — the default theme — so the first paint, before any
+   JS runs, is already right. The themes themselves live in src/themes/, one JSON each (one source for the web
+   and the CLI); applyTheme() writes the chosen one onto <html> as inline custom properties, which win
+   over these. A test holds these defaults equal to tokyo-night.json: change both or neither. */
+:root {
+  color-scheme: dark;
+  --bg: #1a1b26; --sidebar: #16161e; --rail: #16161e; --panel: #1f2335;
+  --border: #292e42; --border-soft: #3b4261;
+  --text: #c0caf5; --muted: #a9b1d6; --faint: #8188b1;
+  --accent: #7aa2f7; --accent-2: #7dcfff; --accent-soft: #24283b; --on-accent: #16161e;
+  /* sub-agents, headings in prose */
+  --purple: #bb9af7;
+
+  /* Semantic colors — one source of truth (was ~24 hardcoded hexes scattered inline). */
+  --danger: #dba1c3; --danger-border: #673b4a; --danger-bg: #352632;
+  --danger-btn: #4b2f3d; --danger-btn-hover: #613847;
+  /* ONE warn family. --warning existed beside --warn with a slightly different hue, so half the
+     app warned in one yellow and half in another; --warning is now an alias and must never
+     diverge again. */
+  --warn: #e0af68; --warn-border: #5f4f3d; --warn-bg: #322d2e;
+  --warning: var(--warn);  --warning-bg: var(--warn-bg);
+  --success: #9ece6a; --success-border: #485a3e; --success-bg: #2a302e;
+  --info: #7dcfff; --info-border: #3d5a72; --info-bg: #263140;
+
+  /* One typeface everywhere (spec §1.1); .sys adds tabular figures for machine-asserted values. */
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  /* The reading face (16/10, direction B): prose the person reads — answers, their own messages,
+     narration. System faces only: Glyph runs offline and over the LAN, never from a CDN. */
+  --font-prose: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  /* The interface face: what body (and so every control, label and row) inherits. The mono stack by
+     default; a soft-style theme swaps it for the reading face (see :root[data-style="soft"] below). */
+  --font-ui: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* No drop shadows (spec §1.3): depth is a border and a surface step. Every --shadow-card consumer
+     already has its own 1px border, so the old `0 0 0 1px var(--border)` ring only doubled that edge. */
+  --shadow-card: none;
+}
+
+/* .sys — the machine-voice text recipe (see --font-mono above). Use for statuses, counters,
+   paths, timestamps and other system-asserted values; never for prose. */
+.sys {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+/* .eyebrow — THE section-header recipe (spec §1.1: 11px, uppercase, letter-spacing 2px). Panels
+   used four ad-hoc header styles; this is the one. In the components layer, so a utility on the same
+   element wins: a chip that is an eyebrow in the warn colour writes `eyebrow text-[var(--warn)]`. */
+@layer components {
+  /* .prose-face — prose in the reading face. Code inside it stays in the machine voice. */
+  .prose-face { font-family: var(--font-prose); }
+  .prose-face code, .prose-face pre { font-family: var(--font-mono); }
+  .eyebrow {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 2px;
+    color: var(--faint);
+  }
+
+  /* Soft style: section headers in sentence case, like an everyday desktop tool. */
+  [data-style="soft"] .eyebrow {
+    font-size: 12px;
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: 0;
+  }
+
+  /* Soft style: controls get rounded corners even where a component never named a radius (square
+     was the only shape, so most never did). In the components layer, so a utility on the element —
+     rounded-full on a dot, rounded-none on a tab strip — still wins. */
+  [data-style="soft"] :is(button, select, textarea, input:not([type="checkbox"], [type="radio"], [type="range"])) {
+    border-radius: var(--radius-md);
+  }
+
+  /* Soft style: what floats above the page — dialogs, ⌘K, popovers, menus — is a rounded card with
+     a soft shadow, the one place this style uses depth beyond a border. */
+  [data-style="soft"] :is([role="dialog"], [role="menu"], [role="listbox"]) {
+    border-radius: var(--radius-lg);
+    box-shadow: 0 8px 28px rgb(0 0 0 / 0.22), 0 1px 3px rgb(0 0 0 / 0.12);
+  }
+}
+
+/* SOFT STYLE — the Calm themes (theme JSON `"style": "soft"`, written to <html data-style> by
+   applyTheme and index.html's head script). The default "sharp" style is untouched: square corners,
+   JetBrains Mono everywhere, no shadows. Soft keeps the same tokens and components and changes only
+   the shape and type layer: rounded corners on Tailwind's radius scale, the system sans-serif as the
+   interface face (code, paths and numbers keep the mono face — .sys and --font-mono are unchanged),
+   a hairline card shadow, and quiet scrollbars. The pixel field is off too (PixelField.tsx). */
+:root[data-style="soft"] {
+  --font-ui: var(--font-prose);
+  --radius-xs: 3px; --radius-sm: 5px; --radius: 6px; --radius-md: 7px; --radius-lg: 10px;
+  --radius-xl: 12px; --radius-2xl: 16px; --radius-3xl: 20px; --radius-4xl: 24px;
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.08);
+  scrollbar-color: var(--border-soft) transparent;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html, body, #root { height: 100%; margin: 0; }
+body {
+  font-family: var(--font-ui);
+  background: var(--bg);
+  color: var(--text);
+}
+
+/* Keyboard focus: a crisp accent ring for :focus-visible only, so mouse clicks stay clean
+   but Tab navigation is always visible (previously buttons gave no focus feedback at all).
+   Solid, never mixed with transparent: every theme's --accent is held to 3:1 on every surface
+   (themes.test.ts), and an alpha ring would quietly fall below it. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+button:focus:not(:focus-visible), a:focus:not(:focus-visible) { outline: none; }
+
+/* V1 cleanup: an input that sits inside its own bordered wrapper (the composer's field, ⌘K's search
+   field) must draw exactly ONE focus frame — the wrapper's `focus-within:border-[var(--accent)]`.
+   Without this, the rule above still puts its own outline on the inner control, doubling it. Higher
+   specificity than `:focus-visible` alone (not `!important`: Tab still reaches a plain button or
+   link's outline, only this class's own element loses it), and the wrapper keeps the control visibly
+   focused for a sighted keyboard user and a screen reader alike. */
+.g-no-ring:focus-visible {
+  outline: none;
+}
+
+/* Long lists (redesign A3): a row off-screen costs no layout or paint. `auto` remembers the row's
+   real height once it has been laid out; the length is the guess before that, so the scrollbar is
+   roughly right for rows never seen — one line for a tool or sub-agent row, a paragraph for a
+   message. content-visibility implies paint containment, which clips at the row's edge: the clip
+   margin leaves room for what is drawn just outside a row (the 3px focus ring, g-row's 2px nudge). */
+.g-cv-line {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 28px;
+  overflow-clip-margin: 4px;
+}
+.g-cv-block {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+  overflow-clip-margin: 4px;
+}
+
+/* Shimmer that glides across streaming "thinking" text. */
+@keyframes glyph-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.glyph-shimmer {
+  background: linear-gradient(90deg, var(--faint) 0%, var(--faint) 35%, var(--text) 50%, var(--faint) 65%, var(--faint) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: glyph-shimmer 2.2s linear infinite;
+}
+
+

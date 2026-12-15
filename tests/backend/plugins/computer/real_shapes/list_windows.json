@@ -1,0 +1,8 @@
+{
+  "current_space_id": 3,
+  "windows": [
+    {"window_id": 11, "pid": 51939, "app_name": "Calculator", "title": "Calculator",
+     "bounds": {"x": 100, "y": 120, "width": 230, "height": 408}, "z_index": 7,
+     "is_on_screen": true, "space_ids": [3], "current_space_id": 3, "on_current_space": true}
+  ]
+}

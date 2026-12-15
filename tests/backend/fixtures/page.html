@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html>
+<head><title>Glyph Test Page</title></head>
+<body>
+  <h1>Welcome to Glyph</h1>
+  <p id="status">initial</p>
+  <button id="btn" onclick="document.getElementById('status').textContent='clicked'">Press me</button>
+  <input id="inp" placeholder="type here">
+  <button id="submitbtn"
+          onclick="document.getElementById('status').textContent='submitted:'+document.getElementById('inp').value">
+    Submit
+  </button>
+</body>
+</html>

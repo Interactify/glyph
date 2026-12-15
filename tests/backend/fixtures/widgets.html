@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html>
+<head><title>Widgets</title>
+<style>
+  body { margin: 0; font: 14px sans-serif; }
+  .box { position: relative; width: 40px; height: 40px; margin: 10px; background: #ccc; }
+  .box input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; }
+  a.pe { pointer-events: none; } a.pe span { pointer-events: auto; }
+  #ghosthost { opacity: 0; display: block; }
+  @keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
+  #drawer { opacity: 0; } #drawer.opening { animation: fadein 4s forwards; }
+  #fader.gone { opacity: 0; pointer-events: none; }
+  #long { height: 3000px; }
+</style></head>
+<body>
+  <p id="log">ready</p>
+  <div class="box"><input type="checkbox" aria-label="Select row" onchange="say('row selected ' + this.checked)"></div>
+  <a class="pe" href="#" onclick="say('link activated'); return false"><span>Open the link</span></a>
+  <ghost-panel id="ghosthost"></ghost-panel>
+  <shiny-button></shiny-button>
+  <button onclick="document.getElementById('drawer').classList.add('opening')">Open drawer</button>
+  <div id="drawer"><button onclick="say('drawer item')">Drawer item</button></div>
+  <button id="fader" onclick="say('fader clicked')">Fading button</button>
+  <select id="q" onchange="say('quality ' + this.value)"><option value="lo">Low</option><option value="hi">High</option></select>
+  <button onclick="for (let i = 0; i < 700; i++) console.error('frame error'); console.warn('texture fallback'); setTimeout(() => { throw new Error('the click crashed') })">Spam then crash</button>
+  <a href="play.html">Go to play</a>
+  <div id="long"></div>
+<script>
+  const say = (t) => { document.getElementById('log').textContent = t }
+  customElements.define('ghost-panel', class extends HTMLElement {
+    constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<button>Ghost inside</button>' }
+  })
+  customElements.define('shiny-button', class extends HTMLElement {
+    constructor() {
+      super(); this.attachShadow({ mode: 'open' }).innerHTML = '<button id="b">Shiny</button>'
+      this.shadowRoot.getElementById('b').onclick = () => say('shiny clicked')
+    }
+  })
+  window.__down = 0
+  window.addEventListener('keydown', (e) => {
+    if ((e.key === 'W' || e.key === 'w') && e.shiftKey) say('sprint ' + (e.repeat ? 'repeat' : 'first'))
+    if (e.key === 'ArrowDown') window.__down++
+  })
+</script>
+</body>
+</html>

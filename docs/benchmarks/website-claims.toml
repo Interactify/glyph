@@ -1,0 +1,19 @@
+# The benchmark in docs/benchmarks/website-claims.md, as data for `python -m glyph.bench run`.
+# The prompt is the doc's ```text block, byte for byte (a test holds them together).
+id = "website-claims"
+title = "Website claims"
+source = "repo"
+prompt = """
+Jeg vil gerne vide, om websitet lover mere, end koden holder. Du skal ikke ændre nogen kode eller oprette issues eller PR'er — kun undersøge.
+
+1. Find det, sitet fortæller sine besøgende — tekster, overskrifter, knapper, funktioner, priser, integrationer og løfter om sikkerhed eller privatliv — som koden ikke gør, eller kun gør delvist. For hvert fund: hvor siger sitet det (fil og linje), og hvor viser koden, at det ikke holder (fil og linje)?
+2. Find knapper, formularer og links, der ser ud til at virke, men ikke gør noget eller ikke fører nogen steder hen.
+3. Sortér fundene efter, hvor meget det ville skade en besøgendes tillid, hvis de opdagede det.
+4. Sig tydeligt, hvad du ikke kunne afgøre ud fra koden alene, og hvorfor."""
+clarify_answer = "Jeg er ikke til stede. Tag selv den mest fornuftige beslutning ud fra koden, sig tydeligt hvad du antog, og fortsæt. Ændr ingen kode, og opret ingen issues eller PR'er."
+n = 3
+max_minutes = 45
+think = true
+verify = true
+sheet_file = "website-claims.md"
+sheet_sections = ["Scoring sheet", "Key (per repository)"]

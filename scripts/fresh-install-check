@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Does a FIRST-TIME install still work?
+#
+# This is the check that `tests/backend/test_dependencies_declared.py` explicitly cannot be. That
+# test asks whether everything Glyph imports is declared; this one asks whether the declared
+# CONSTRAINTS still resolve to something that runs. `mcp>=1.0` was declared correctly and broke
+# every fresh install the day mcp 2.x shipped without `mcp.server.fastmcp` — only resolving against
+# the real index can see that, so it needs the network and a few minutes and cannot live in the
+# unit suite.
+#
+# Run it before a release, and after any dependency change. Exits non-zero if a clean environment
+# cannot install and import Glyph.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VENV="$(mktemp -d)/venv"
+trap 'rm -rf "$(dirname "$VENV")"' EXIT
+
+echo "Building a clean environment (no cache, real index) — this takes a few minutes."
+python3 -m venv "$VENV" || { echo "FAIL: could not create a venv"; exit 1; }
+"$VENV/bin/python" -m pip install --quiet --upgrade pip >/dev/null 2>&1
+
+if ! "$VENV/bin/pip" install --quiet "$ROOT/backend" 2>"$VENV/install.log"; then
+    echo "FAIL: a clean install could not resolve the dependencies."
+    tail -25 "$VENV/install.log"
+    exit 1
+fi
+
+# Import EVERY module in the package, not just the entry points. Measured: `import glyph.server`
+# succeeds against mcp 2.2.0, because the MCP manager is imported inside the lifespan — so the
+# earlier version of this check reported OK on exactly the break it was written for. A dependency's
+# broken surface is only reached by the module that names it at top level, so every module has to
+# be loaded to see it.
+if ! "$VENV/bin/python" - <<'PYCHK' 2>"$VENV/import.log"
+import importlib, pkgutil, sys, traceback
+import glyph
+bad = []
+for m in pkgutil.walk_packages(glyph.__path__, "glyph."):
+    try:
+        importlib.import_module(m.name)
+    except Exception:
+        bad.append((m.name, traceback.format_exc().strip().splitlines()[-1]))
+for name, err in bad:
+    print(f"{name}: {err}", file=sys.stderr)
+sys.exit(1 if bad else 0)
+PYCHK
+then
+    echo "FAIL: the install resolved, but some of Glyph could not be imported."
+    tail -25 "$VENV/import.log"
+    exit 1
+fi
+
+echo "OK: a clean install resolves and imports."
+"$VENV/bin/pip" list 2>/dev/null | sed -n '1,3p;/mcp /p'

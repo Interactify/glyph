@@ -1,0 +1,88 @@
+{
+ "advisories": {
+  "1109532": {
+   "id": 1109532,
+   "title": "tar-fs has a symlink validation bypass if destination directory is predictable with a specific tarball",
+   "module_name": "tar-fs",
+   "severity": "high",
+   "cves": [
+    "CVE-2025-59343"
+   ],
+   "github_advisory_id": "GHSA-vj76-c3g6-qr5v",
+   "vulnerable_versions": ">=2.0.0 <2.1.4",
+   "patched_versions": ">=2.1.4",
+   "url": "https://github.com/advisories/GHSA-vj76-c3g6-qr5v",
+   "findings": [
+    {
+     "version": "2.1.2",
+     "paths": [
+      ". > sharp@0.32.6 > prebuild-install@7.1.2 > tar-fs@2.1.2"
+     ]
+    }
+   ]
+  },
+  "1109534": {
+   "id": 1109534,
+   "title": "tar-fs has a symlink validation bypass if destination directory is predictable with a specific tarball",
+   "module_name": "tar-fs",
+   "severity": "high",
+   "cves": [
+    "CVE-2025-59343"
+   ],
+   "github_advisory_id": "GHSA-vj76-c3g6-qr5v",
+   "vulnerable_versions": ">=3.0.0 <3.1.1",
+   "patched_versions": ">=3.1.1",
+   "url": "https://github.com/advisories/GHSA-vj76-c3g6-qr5v",
+   "findings": [
+    {
+     "version": "3.0.8",
+     "paths": [
+      ". > sharp@0.32.6 > tar-fs@3.0.8"
+     ]
+    }
+   ]
+  },
+  "1109542": {
+   "id": 1109542,
+   "title": "tar-fs can extract outside the specified dir with a specific tarball",
+   "module_name": "tar-fs",
+   "severity": "high",
+   "cves": [
+    "CVE-2025-48387"
+   ],
+   "github_advisory_id": "GHSA-8cj5-5rvv-wf4v",
+   "vulnerable_versions": ">=3.0.0 <3.0.9",
+   "patched_versions": ">=3.0.9",
+   "url": "https://github.com/advisories/GHSA-8cj5-5rvv-wf4v",
+   "findings": [
+    {
+     "version": "3.0.8",
+     "paths": [
+      ". > sharp@0.32.6 > tar-fs@3.0.8"
+     ]
+    }
+   ]
+  },
+  "1109543": {
+   "id": 1109543,
+   "title": "tar-fs can extract outside the specified dir with a specific tarball",
+   "module_name": "tar-fs",
+   "severity": "high",
+   "cves": [
+    "CVE-2025-48387"
+   ],
+   "github_advisory_id": "GHSA-8cj5-5rvv-wf4v",
+   "vulnerable_versions": ">=2.0.0 <2.1.3",
+   "patched_versions": ">=2.1.3",
+   "url": "https://github.com/advisories/GHSA-8cj5-5rvv-wf4v",
+   "findings": [
+    {
+     "version": "2.1.2",
+     "paths": [
+      ". > sharp@0.32.6 > prebuild-install@7.1.2 > tar-fs@2.1.2"
+     ]
+    }
+   ]
+  }
+ }
+}

@@ -1,0 +1,286 @@
+/* Glyph's motion (spec §2) — "arcade, sci-fi, everywhere, and cheap".
+
+   Apply motion by CLASS, never by writing keyframes in a component:
+     .g-boot       a region revealed top-down on first load / open   (--g-delay staggers: 0, 80ms, 160ms …)
+     .g-arrive     a new message or row: 6px rise + fade             (--g-delay)
+     .g-glitch-in  an overlay (⌘K, a dialog): 2-frame offset + clip reveal
+     .g-scan       a running tool call / sub-agent row: a band sweeping across
+     .g-eq         a running session: three pixels lighting in turn <span class="g-eq"><i></i><i></i><i></i></span>
+     .g-pulse      a live server, a running run: a square ring pulsing out (--g-pulse-color)
+     .g-fill       a progress bar's fill: style="--g-fill: .42" (0…1), scaleX from the left
+     .g-press      a button: 1px press-down on :active, stepped hover colour
+     .g-row        a list row (sidebar, plan): nudges 2px right on hover, stepped
+     .g-drawer     a phone drawer (the sidebar): slides in and out, stepped
+     .g-cursor     the block cursor at the end of a streaming reply
+     .g-blink      a glyph blinking (a running task's ■)
+     .g-done       a status glyph that just flipped to ✓: a pop + a 3-frame pixel burst
+     .g-fail       an error row: its border flashes --danger twice
+     .g-wait       a question / approval card: its border blinks --warn until answered
+
+   The rules every entry keeps (a test holds them):
+   - Stepped, not smooth: steps(n) timing — reads as pixel/retro and costs fewer frames. 80–600ms.
+     Two exceptions: the scan band, and the pulse ring (the person asked for it flowing).
+   - Compositor-only: only transform, opacity and clip-path animate (background-position for the scan
+     band alone). Borders that flash or blink are a pseudo-element's OPACITY, never a border-color loop.
+   - The person decides: <html data-motion> is written by useMotion(). "reduced" stops every loop and
+     makes every entrance instant (state still changes, it just does not move); "off" makes everything
+     static, app-wide.
+
+   .g-pulse/.g-done/.g-fail/.g-wait draw with ::after and need a positioned box; they set
+   `position: relative` at zero specificity (:where), so any positioning the element already has wins. */
+
+/* ── keyframes ─────────────────────────────────────────────────────────────── */
+
+@keyframes g-boot {
+  from { clip-path: inset(0 0 100% 0); }
+  to   { clip-path: inset(0 0 0 0); }
+}
+
+@keyframes g-arrive {
+  from { transform: translateY(6px); opacity: 0; }
+  to   { transform: translateY(0);   opacity: 1; }
+}
+
+@keyframes g-blink {
+  0%, 49%   { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+/* The band is 40% of the row wide (see .g-scan); -67% → 167% moves it from fully off the left edge
+   to fully off the right one at any row width. */
+@keyframes g-scan {
+  from { background-position: -67% 0; }
+  to   { background-position: 167% 0; }
+}
+
+/* Three bars on a 14px baseline: the artboard's 3 / 11 / 6 / 14 px heights, as scaleY. */
+/* A running session: three pixels lighting one after another — work moving along, not a level meter
+   (bars growing read as sound playing). */
+@keyframes g-eq {
+  0%, 100% { opacity: 0.25; }
+  33%      { opacity: 1; }
+  66%      { opacity: 0.25; }
+}
+
+@keyframes g-pulse {
+  0%        { transform: scale(1);   opacity: 0.8; }
+  70%, 100% { transform: scale(2.6); opacity: 0; }
+}
+
+/* Two held frames (steps(1) per segment), then home. */
+@keyframes g-glitch-in {
+  0%   { transform: translateX(-4px); clip-path: inset(0 0 55% 0); opacity: 0.7; }
+  50%  { transform: translateX(3px);  clip-path: inset(0 0 15% 0); opacity: 0.9; }
+  100% { transform: translateX(0);    clip-path: inset(0 0 0 0);   opacity: 1; }
+}
+
+@keyframes g-done {
+  from { transform: scale(0.5); }
+  to   { transform: scale(1); }
+}
+
+/* The ✓'s pixel burst: eight pixels flung out and gone in three frames. */
+@keyframes g-burst {
+  from { transform: scale(0.4); opacity: 1; }
+  to   { transform: scale(1.7); opacity: 0; }
+}
+
+@keyframes g-fail {
+  0%, 24%   { opacity: 1; }
+  25%, 49%  { opacity: 0; }
+  50%, 74%  { opacity: 1; }
+  75%, 100% { opacity: 0; }
+}
+
+@keyframes g-wait {
+  0%, 49%   { opacity: 1; }
+  50%, 100% { opacity: 0.2; }
+}
+
+/* ── utilities ─────────────────────────────────────────────────────────────── */
+
+/* `backwards`, not `both`: the region is hidden during its stagger delay, and once revealed it keeps
+   NO clip-path — a lasting inset(0) would clip every popover that opens past the region's edge (the
+   status bar's bill opens upward) and every fixed drawer inside it. */
+.g-boot {
+  animation: g-boot 500ms steps(8) backwards;
+  animation-delay: var(--g-delay, 0ms);
+}
+
+.g-arrive {
+  animation: g-arrive 300ms steps(4) both;
+  animation-delay: var(--g-delay, 0ms);
+}
+
+/* `backwards` for the g-boot reason: the end frame is the identity, and keeping it would leave every
+   overlay a transformed, clip-pathed box — clipping a menu item's focus outline past the menu's edge
+   and making the overlay the containing block of any fixed child. */
+.g-glitch-in {
+  animation: g-glitch-in 160ms steps(1) backwards;
+}
+
+.g-scan {
+  background-image: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 14%, transparent), transparent);
+  background-size: 40% 100%;
+  background-repeat: no-repeat;
+  animation: g-scan 1.4s linear infinite;
+}
+
+.g-eq {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+}
+.g-eq > * {
+  display: block;
+  width: 3px;
+  height: 3px;
+  background: currentColor;
+  opacity: 0.25;
+  animation: g-eq 900ms steps(3) infinite;
+}
+.g-eq > :nth-child(2) { animation-delay: 300ms; }
+.g-eq > :nth-child(3) { animation-delay: 600ms; }
+
+:where(.g-pulse, .g-done, .g-fail, .g-wait) { position: relative; }
+.g-pulse::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--g-pulse-color, var(--accent));
+  pointer-events: none;
+  animation: g-pulse 1.6s cubic-bezier(0.2, 0.6, 0.35, 1) infinite;  /* smooth: the person's ask */
+}
+
+.g-fill {
+  transform: scaleX(var(--g-fill, 0));
+  transform-origin: left;
+  transition: transform 400ms steps(8);
+}
+
+.g-press {
+  transition: transform 80ms steps(2), background-color 120ms steps(2), color 120ms steps(2), border-color 120ms steps(2);
+}
+.g-press:active:not(:disabled) { transform: translate(1px, 1px); }
+
+.g-row {
+  transition: transform 120ms steps(3), background-color 120ms steps(3), color 120ms steps(2);
+}
+.g-row:hover { transform: translateX(2px); }
+
+/* Tailwind 4's translate-x-* set the `translate` property, not `transform`: both are named. */
+.g-drawer {
+  transition: transform 200ms steps(4), translate 200ms steps(4);
+}
+
+.g-cursor {
+  display: inline-block;
+  width: 0.6em;
+  height: 1.2em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: currentColor;
+  animation: g-blink 1s steps(1) infinite;
+}
+
+.g-blink {
+  animation: g-blink 800ms steps(1) infinite;
+}
+
+.g-done {
+  display: inline-block;
+  animation: g-done 240ms steps(3) both;
+}
+.g-done::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2px;
+  height: 2px;
+  margin: -1px 0 0 -1px;
+  pointer-events: none;
+  opacity: 0;
+  --g-burst: var(--g-done-color, var(--success));
+  box-shadow:
+    -6px -6px 0 var(--g-burst), 6px -6px 0 var(--g-burst), -6px 6px 0 var(--g-burst), 6px 6px 0 var(--g-burst),
+    0 -8px 0 var(--g-burst), 0 8px 0 var(--g-burst), -8px 0 0 var(--g-burst), 8px 0 0 var(--g-burst);
+  animation: g-burst 300ms steps(3) both;
+}
+
+/* The flashing and blinking borders are an overlay on the element's own 1px border (inset: -1px). */
+.g-fail::after,
+.g-wait::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  pointer-events: none;
+}
+.g-fail::after {
+  border: 1px solid var(--danger);
+  opacity: 0;
+  animation: g-fail 600ms steps(1) both;
+}
+.g-wait::after {
+  border: 1px solid var(--warn);
+  animation: g-wait 1.2s steps(1) infinite;
+}
+
+/* ── soft style (the Calm themes, <html data-style="soft">) ───────────────── */
+
+/* The same moments, eased instead of stepped: an overlay fades up instead of glitching in, a region
+   fades instead of wiping down, a row does not nudge. Placed BEFORE the person's choice below, so
+   reduced/off (same specificity, later) still turn every one of these off. */
+@keyframes g-soft-in {
+  from { transform: translateY(4px); opacity: 0; }
+  to   { transform: translateY(0);   opacity: 1; }
+}
+@keyframes g-soft-fade {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+html[data-style="soft"] :is(.g-glitch-in) { animation: g-soft-in 140ms ease-out backwards; }
+html[data-style="soft"] :is(.g-arrive) { animation-timing-function: ease-out; }
+html[data-style="soft"] :is(.g-boot) { animation-name: g-soft-fade; animation-duration: 240ms; animation-timing-function: ease-out; }
+html[data-style="soft"] :is(.g-row, .g-fill, .g-press) { transition-timing-function: ease; }
+html[data-style="soft"] :is(.g-drawer) { transition-timing-function: cubic-bezier(0.2, 0, 0, 1); }
+html[data-style="soft"] .g-row:hover { transform: none; }
+
+/* ── the person's choice ───────────────────────────────────────────────────── */
+
+/* Reduced: nothing loops, nothing travels in. Each element shows its END state at once; the states
+   that must stay readable keep a still mark (the waiting card's warn border, the cursor block). */
+html[data-motion="reduced"] :is(.g-boot, .g-arrive, .g-glitch-in, .g-done, .g-scan, .g-eq > *, .g-cursor, .g-blink),
+html[data-motion="reduced"] :is(.g-pulse, .g-done, .g-fail, .g-wait)::after {
+  animation: none;
+}
+html[data-motion="reduced"] :is(.g-scan) { background-image: none; }
+html[data-motion="reduced"] :is(.g-eq > *) { transform: scaleY(0.6); }
+html[data-motion="reduced"] :is(.g-pulse, .g-done, .g-fail)::after { opacity: 0; }
+html[data-motion="reduced"] :is(.g-wait)::after { opacity: 1; }
+html[data-motion="reduced"] :is(.g-fill, .g-press, .g-row, .g-drawer) { transition: none; }
+html[data-motion="reduced"] .g-row:hover { transform: none; }
+
+/* Off: everything static, the whole app — not only this module's classes. */
+html[data-motion="off"] *,
+html[data-motion="off"] *::before,
+html[data-motion="off"] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+html[data-motion="off"] .g-scan { background-image: none; }
+html[data-motion="off"] .g-eq > * { transform: scaleY(0.6); }
+html[data-motion="off"] :is(.g-pulse, .g-done, .g-fail)::after { opacity: 0; }
+html[data-motion="off"] .g-wait::after { opacity: 1; }
+html[data-motion="off"] .g-press:active:not(:disabled) { transform: none; }
+html[data-motion="off"] .g-row:hover { transform: none; }
+
+/* The loops that predate this module obey the choice too: the thinking shimmer (index.css) and
+   Tailwind's pulse/bounce/ping. "off" already stops them through its `*` rule; they are named here
+   for both levels so the rule does not depend on that one. animate-spin is deliberately NOT here:
+   a busy spinner is state ("this is still working"), not decoration. */
+html[data-motion="reduced"] :is(.glyph-shimmer, .animate-pulse, .animate-bounce, .animate-ping),
+html[data-motion="off"] :is(.glyph-shimmer, .animate-pulse, .animate-bounce, .animate-ping) {
+  animation: none;
+}

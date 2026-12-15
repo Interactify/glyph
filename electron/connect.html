@@ -1,0 +1,38 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Connect to Glyph</title>
+    <style>
+      body { font-family: system-ui, sans-serif; background: #0c1011; color: #e6edf0; margin: 0; padding: 28px; }
+      h1 { font-size: 16px; margin: 0 0 16px; }
+      label { display: block; font-size: 12px; margin: 12px 0 4px; color: #9fb0b5; }
+      input[type=text] { width: 100%; box-sizing: border-box; padding: 8px; border-radius: 8px; border: 1px solid #2a3336; background: #141a1c; color: #e6edf0; }
+      .row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+      button { padding: 8px 14px; border-radius: 8px; border: 1px solid #2a3336; background: #1b2426; color: #e6edf0; cursor: pointer; }
+      button.primary { background: #2f6d5b; border-color: #2f6d5b; }
+      .status { font-size: 12px; margin-top: 10px; min-height: 18px; }
+      .err { color: #e06a6a; }
+      .ok { color: #5fbf8f; }
+      .mode { display: flex; gap: 16px; margin-bottom: 8px; font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <h1>Connect to Glyph</h1>
+    <div class="mode">
+      <label><input type="radio" name="mode" value="local" /> Local (run on this computer)</label>
+      <label><input type="radio" name="mode" value="remote" checked /> Remote server</label>
+    </div>
+    <div id="remoteBox">
+      <label>Server address</label>
+      <input id="url" type="text" placeholder="http://192.168.1.50:8765" list="recent" />
+      <datalist id="recent"></datalist>
+      <div class="row">
+        <button id="test">Test</button>
+        <button id="connect" class="primary">Connect</button>
+      </div>
+    </div>
+    <div class="status" id="status"></div>
+    <script src="./connect.js"></script>
+  </body>
+</html>

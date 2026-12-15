@@ -1,0 +1,26 @@
+# Generic multi-repository architecture planning benchmark for `python -m glyph.bench run`.
+# The prompt matches the ```text block in multi-repo-split.md byte for byte.
+id = "multi-repo-split"
+title = "Multi-repo pipeline split"
+source = "project"
+prompt = """
+I have an architecture idea for this project and would like your assessment and plan. Do not modify any code or open issues or PRs — only investigate and plan.
+
+Today the worker service performs both the primary processing stage and the final output encoding / preview generation in a single process. I am considering splitting these into two separate services or stages so the primary worker only handles the core stage and a dedicated encoder handles both previews and final deliverables.
+
+Inspect the code across all repositories in this project and answer:
+
+1. How does the pipeline work today, step by step, from job submission until the user sees the result? Cite files and line numbers.
+2. Does the split make sense? What do we gain and what does it cost?
+3. Which repositories need to change, what must change in each, and in what order must those changes deploy?
+4. What are the biggest risks, and what decisions do I need to make before building anything?
+5. How would you test that the whole system works end to end afterwards?
+
+Finish with a proposed task list for the work, but do not start executing it."""
+clarify_answer = "I am away. Make the most reasonable decision from the code, state your assumptions clearly, and continue. Do not modify any code or open issues or PRs."
+n = 3
+max_minutes = 45
+think = true
+verify = true
+sheet_file = "multi-repo-split.md"
+sheet_sections = ["Scoring sheet"]

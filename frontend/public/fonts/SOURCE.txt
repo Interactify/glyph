@@ -1,0 +1,5 @@
+source: https://github.com/JetBrains/JetBrainsMono/tree/19371302b95d218af43299bce79ddbddd0bc364d/fonts/webfonts (OFL 1.1)
+JetBrainsMono-Variable.woff2         is upstream's JetBrainsMono[wght].woff2, renamed
+JetBrainsMono-Variable-Italic.woff2  is upstream's JetBrainsMono-Italic[wght].woff2, renamed
+Renamed only (the bytes are upstream's): brackets in a URL are percent-encoded by the CSS build but not in
+index.html's preload, so the two never matched and the font was downloaded twice.

@@ -1,0 +1,9 @@
+[
+  "app_access_requested",
+  "approval_requested",
+  "blocked_task",
+  "branch_conflict",
+  "clarify_requested",
+  "password_requested",
+  "verify_escalation"
+]

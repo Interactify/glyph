@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html>
+<head><title>Covered</title></head>
+<body>
+  <p id="status">initial</p>
+  <button id="under" onclick="document.getElementById('status').textContent='under clicked'">Start the game</button>
+  <div id="veil" class="panel is-open" style="position:fixed;inset:0;background:rgba(0,0,0,.4)">
+    <button id="close" style="margin-top:200px"
+            onclick="document.getElementById('veil').remove(); document.getElementById('status').textContent='panel closed'">Close panel</button>
+  </div>
+</body>
+</html>

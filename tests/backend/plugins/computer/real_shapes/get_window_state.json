@@ -1,0 +1,22 @@
+{
+  "snapshot_id": "s0a1b2c3d",
+  "capture_id": "cap-0001",
+  "app_name": "Calculator",
+  "window_title": "Calculator",
+  "window_bounds": {"x": 100, "y": 120, "width": 230, "height": 408},
+  "screenshot_scale": 2.0,
+  "screenshot_width": 400,
+  "screenshot_height": 600,
+  "element_count": 4,
+  "elements": [
+    {"element_index": 1, "element_token": "t1", "role": "AXButton", "label": "6", "actions": ["AXPress"],
+     "frame": {"x": 10, "y": 300, "w": 50, "h": 40}, "parent_index": null, "depth": 1},
+    {"element_index": 2, "element_token": "t2", "role": "AXButton", "label": "Multiply", "actions": ["AXPress"],
+     "frame": {"x": 70, "y": 300, "w": 50, "h": 40}, "parent_index": null, "depth": 1},
+    {"element_index": 3, "element_token": "t3", "role": "AXButton", "label": "7", "actions": ["AXPress"],
+     "frame": {"x": 10, "y": 250, "w": 50, "h": 40}, "parent_index": null, "depth": 1},
+    {"element_index": 4, "element_token": "t4", "role": "AXStaticText", "label": "Result", "value": "42",
+     "frame": {"x": 10, "y": 20, "w": 200, "h": 60}, "parent_index": null, "depth": 1}
+  ],
+  "tree_markdown": "- AXWindow \"Calculator\"\n  - [element_index 1] AXButton \"6\"\n  - [element_index 2] AXButton \"Multiply\"\n  - [element_index 3] AXButton \"7\"\n  - [element_index 4] AXStaticText \"Result\" = 42"
+}

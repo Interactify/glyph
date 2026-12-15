@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html>
+<head><title>Play</title>
+<style>
+  body { margin: 0; }
+  #stage { position: fixed; inset: 0; width: 100vw; height: 100vh; background: #123; }
+  #menu { position: fixed; left: 40px; top: 40px; opacity: 0; pointer-events: none; }
+  #menu.open { opacity: 1; pointer-events: auto; }
+  #log { position: fixed; right: 10px; bottom: 10px; color: #fff; }
+  #boom { position: fixed; right: 10px; top: 10px; }
+</style></head>
+<body>
+  <canvas id="stage"></canvas>
+  <div id="menu"><button id="resume" onclick="say('resumed')">Resume</button><button>Quit</button></div>
+  <button id="boom" onclick="console.error('texture missing'); setTimeout(() => { throw new Error('boom: scene is null') })">Break</button>
+  <p id="log">ready</p>
+<script>
+  const say = (t) => { document.getElementById('log').textContent = t }
+  const menu = document.getElementById('menu')
+  let downAt = 0
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { menu.classList.toggle('open'); say('menu ' + (menu.classList.contains('open') ? 'open' : 'closed') + ' trusted=' + e.isTrusted) }
+    if (e.key === 'w' && !e.repeat) downAt = performance.now()
+  })
+  window.addEventListener('keyup', (e) => { if (e.key === 'w') say('walked ' + Math.round(performance.now() - downAt)) })
+  const stage = document.getElementById('stage')
+  let drag = null, moves = 0
+  stage.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY }; moves = 0 })
+  stage.addEventListener('pointermove', () => { if (drag) moves++ })
+  stage.addEventListener('pointerup', (e) => {
+    if (drag && (e.clientX !== drag.x || e.clientY !== drag.y)) say('panned ' + Math.round(e.clientX - drag.x) + ',' + Math.round(e.clientY - drag.y) + ' in ' + moves + ' moves button=' + e.button)
+    drag = null
+  })
+  stage.addEventListener('click', (e) => say('clicked canvas at ' + e.clientX + ',' + e.clientY))
+  stage.addEventListener('wheel', (e) => say('zoom ' + Math.sign(e.deltaY)))
+  window.addEventListener('resize', () => say('size ' + innerWidth + 'x' + innerHeight))
+</script>
+</body>
+</html>

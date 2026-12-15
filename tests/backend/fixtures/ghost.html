@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html>
+<head><title>Ghost</title>
+<style>
+  @keyframes cycle { from { background-color: #123; } to { background-color: #124; } }
+  body { margin: 0; animation: cycle 8s infinite; }
+  #c { position: fixed; inset: 0; width: 100vw; height: 100vh; }
+  #menu { position: fixed; left: 400px; top: 200px; width: 300px; height: 200px; opacity: 0; display: grid; }
+  #menu button { width: 280px; height: 60px; }
+  #far { margin-top: 2400px; position: relative; width: 40px; height: 40px; background: #ccc; }
+  #far input { position: absolute; inset: 0; opacity: 0; margin: 0; width: 100%; height: 100%; }
+  #log { position: fixed; right: 10px; bottom: 10px; color: #fff; }
+  #flood { position: fixed; right: 10px; top: 10px; }
+</style></head>
+<body>
+  <canvas id="c"></canvas>
+  <p id="log">ready</p>
+  <div id="menu"><button onclick="say('PLAY fired')">PLAY</button></div>
+  <button id="flood" onclick="setTimeout(() => { throw new Error('the crash') }); setTimeout(() => { for (let i = 0; i < 60; i++) console.error('late error ' + i) }, 50)">Flood</button>
+  <div id="far"><input type="checkbox" aria-label="Row far below" onchange="say('far ' + this.checked)"></div>
+  <img src="missing-a.png"><img src="missing-b.png">
+<script>const say = (t) => { document.getElementById('log').textContent = t }</script>
+</body>
+</html>

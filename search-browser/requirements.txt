@@ -1,0 +1,8 @@
+# The base image carries Chromium but NOT the Python package — Playwright is installed here, at the
+# base image's own version (the Dockerfile's tag), with the HTTP layer.
+# Their own dependencies are pinned in constraints.txt.
+# Pinned to the floor the backend itself requires (backend/pyproject.toml), which supports the
+# image's Python 3.10.
+fastapi==0.115.6
+uvicorn==0.32.1
+playwright==1.60.0

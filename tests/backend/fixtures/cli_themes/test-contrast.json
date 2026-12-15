@@ -1,0 +1,23 @@
+{
+  "id": "test-contrast",
+  "name": "Test Contrast",
+  "dark": false,
+  "tokens": {
+    "--bg": "#ffffff",
+    "--text": "#101010",
+    "--muted": "#303030",
+    "--faint": "#606060",
+    "--accent": "#0000cc",
+    "--accent-2": "#008888",
+    "--success": "#00aa00",
+    "--warn": "#aa7700",
+    "--danger": "#cc0000",
+    "--border-soft": "#999999"
+  },
+  "ansi": {
+    "black": "#000000", "red": "#cd0000", "green": "#00cd00", "yellow": "#cdcd00",
+    "blue": "#0000ee", "magenta": "#cd00cd", "cyan": "#00cdcd", "white": "#e5e5e5",
+    "brightBlack": "#7f7f7f", "brightRed": "#ff0000", "brightGreen": "#00ff00", "brightYellow": "#ffff00",
+    "brightBlue": "#5c5cff", "brightMagenta": "#ff00ff", "brightCyan": "#00ffff", "brightWhite": "#ffffff"
+  }
+}

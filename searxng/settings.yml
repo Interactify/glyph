@@ -1,0 +1,44 @@
+# SearXNG config for Glyph's `search` tool.
+# Inherits SearXNG's defaults and only overrides what Glyph needs:
+#  - the JSON output format (disabled by default) so the tool can read results
+#  - a secret key (required by SearXNG to start)
+# Mount this file at /etc/searxng/settings.yml (see README → SearXNG).
+use_default_settings: true
+
+server:
+  secret_key: "glyph-dev-change-me"   # any random string; only used locally
+  limiter: false                       # no bot-limiter for local automated use
+
+search:
+  formats:
+    - html
+    - json                             # <-- required for the API Glyph calls
+
+# SearXNG has NO index of its own — it asks other engines on your behalf, so running it locally
+# buys no immunity from THEIR rate limits: the throttling lands on this machine's IP.
+#
+# Measured 2026-08-31 (query "creatine monohydrate dosage", one engine at a time):
+#   brave      → Suspended: too many requests      qwant  → timeout
+#   duckduckgo → CAPTCHA                           mojeek → 0 results, no error
+#   startpage  → Suspended: CAPTCHA                google → 0 results, no error
+# i.e. every engine on by default was returning nothing, and two of them silently — which is the
+# shape "the web has nothing on this" also has. glyph/tools/search.py refuses to read those as an
+# empty web, but it cannot conjure results.
+#
+# Do NOT reach for `bing` as the fallback: it answers, which looks like a fix, and then serves
+# decoys. Same probe, query "rapamycin longevity trial" → ten results about a Chinese software
+# forum; the run before that, ten about reading strategies. Ten irrelevant results are worse than
+# zero, because zero is honest.
+#
+# What did work, on every query including a Danish one: `yandex` (top hit for "økologisk mad
+# pesticidrester" was Fødevarestyrelsen). It is left OFF here on purpose — enabling an engine
+# means your research queries go to it, and that is a decision to make deliberately, not a
+# default someone inherits. To turn it on:
+#
+#   engines:
+#     - name: yandex
+#       disabled: false
+#
+# Before adding an engine, try updating the image (`docker pull searxng/searxng`): these scrapers
+# break upstream and are fixed weekly, and a stale image is the likeliest reason google and
+# duckduckgo stopped parsing.

@@ -1,0 +1,21 @@
+<!-- Reconstructed DuckDuckGo anomaly (bot-challenge) page: the anomaly-modal, the challenge form posting
+     to anomaly.js, and the "select all squares containing a duck" grid. Not captured live. -->
+<html><head><title>DuckDuckGo</title></head>
+<body>
+  <form action="/lite/" method="post">
+    <input class="query" type="text" name="q" value="rapamycin longevity trial">
+    <input class="submit" type="submit" value="Search">
+  </form>
+  <div class="anomaly-modal__modal" data-testid="anomaly-modal">
+    <div class="anomaly-modal__title">Unfortunately, bots use DuckDuckGo too.</div>
+    <div class="anomaly-modal__description">Please complete the following challenge to confirm this search was made by a human.</div>
+    <form id="challenge-form" action="//duckduckgo.com/anomaly.js?sv=lite&amp;cc=botnet" method="POST">
+      <div class="anomaly-modal__instructions">Select all squares containing a duck:</div>
+      <div class="anomaly-modal__puzzle">
+        <img class="anomaly-modal__image" src="/assets/anomaly/images/challenge/1.jpg">
+        <img class="anomaly-modal__image" src="/assets/anomaly/images/challenge/2.jpg">
+      </div>
+      <button type="submit" class="btn anomaly-modal__submit">Submit</button>
+    </form>
+  </div>
+</body></html>

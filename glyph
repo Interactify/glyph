@@ -1,0 +1,27 @@
+#!/bin/sh
+# Glyph's entry point.
+#
+# Everything — the gateway, the terminal UI, the whole CLI — has always lived in
+# backend/.venv/bin/glyph, which nobody has on their PATH. So people reached for Ctrl+C
+# because it was the only control they could see. This shim exists so `glyph` is findable
+# from the repo, and so `ln -s` into ~/.local/bin gives you the real thing.
+#
+#   ./glyph status          what is running
+#   ./glyph serve           start the gateway
+#   ./glyph stop --all      stop everything
+#   ./glyph chat            the terminal UI — no browser needed
+set -e
+
+root=$(cd "$(dirname "$0")" && pwd -P)
+venv="$root/backend/.venv/bin/glyph"
+
+if [ ! -x "$venv" ]; then
+  echo "Glyph is not installed yet — its virtualenv is missing at:" >&2
+  echo "  $venv" >&2
+  echo >&2
+  echo "Create it with:" >&2
+  echo "  cd \"$root/backend\" && python3 -m venv .venv && .venv/bin/pip install -e ." >&2
+  exit 1
+fi
+
+exec "$venv" "$@"
