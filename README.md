@@ -63,7 +63,7 @@ cd ../frontend
 npm install
 npm run build
 
-# Optional: create ~/Applications/Glyph.app (macOS) or ~/.local/share/applications/glyph.desktop (Linux)
+# Optional: create /Applications/Glyph.app (macOS) or ~/.local/share/applications/glyph.desktop (Linux)
 cd .. && ./glyph install-app
 ```
 
