@@ -247,6 +247,19 @@ UI_ONLY = {
     ("GET", "/api/version"): "UI: version stamp shown in the Settings panel footer",
     ("POST", "/api/ui/rebuild"): "UI: the 'interface is older than the code' banner's Rebuild button; `glyph serve` rebuilds a stale interface itself before starting",
     ("GET", "/api/ui/rebuild"): "UI: the same banner following the rebuild it started",
+    ("POST", "/api/shutdown"): "UI: TopBar Quit button (local-only; CLI uses `glyph stop`)",
+    # In-app folder browser (used when running in a plain browser without Electron)
+    ("GET", "/api/fs/dirs"): "UI: FolderPickerDialog lists subdirectories on the local machine",
+    ("POST", "/api/fs/mkdir"): "UI: FolderPickerDialog creates a new folder",
+    # Living Plan tab (per-session rolling-wave milestones and tasks)
+    ("GET", "/api/sessions/{session_id}/plan"): "UI: LivingPlanPanel reads the session plan",
+    ("PUT", "/api/sessions/{session_id}/plan"): "UI: LivingPlanPanel saves inline edits and pause toggle",
+    ("DELETE", "/api/sessions/{session_id}/plan"): "UI: LivingPlanPanel Clear button",
+    ("POST", "/api/sessions/{session_id}/plan/start"): "UI: LivingPlanPanel Approve & start button",
+    # Slipstream router node/placement control popover (only shown for routers supporting /router/status)
+    ("GET", "/api/model-servers/{server_id}/router"): "UI: RouterNodesPanel reads live router node & model placement",
+    ("POST", "/api/model-servers/{server_id}/router/load"): "UI: RouterNodesPanel Load / Move model action",
+    ("POST", "/api/model-servers/{server_id}/router/unload"): "UI: RouterNodesPanel Unload model action",
     # The digest of the night (phase 6): the Improve tab's "Since …" section reads it, and opening
     # the tab marks it seen. The morning notification is the inbox's, which the CLI already lists.
     ("GET", "/api/projects/{project_id}/digest"): "UI: Improve tab — the 'Since …' digest section",

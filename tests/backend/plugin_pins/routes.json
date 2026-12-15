@@ -70,6 +70,20 @@
   "queue_remove"
  ],
  [
+  "/api/fs/dirs",
+  [
+   "GET"
+  ],
+  "list_fs_dirs"
+ ],
+ [
+  "/api/fs/mkdir",
+  [
+   "POST"
+  ],
+  "create_fs_dir"
+ ],
+ [
   "/api/projects",
   [
    "GET"
@@ -1568,6 +1582,34 @@
   "run_plan"
  ],
  [
+  "/api/sessions/{session_id}/plan",
+  [
+   "GET"
+  ],
+  "get_living_plan"
+ ],
+ [
+  "/api/sessions/{session_id}/plan",
+  [
+   "PUT"
+  ],
+  "put_living_plan"
+ ],
+ [
+  "/api/sessions/{session_id}/plan",
+  [
+   "DELETE"
+  ],
+  "delete_living_plan"
+ ],
+ [
+  "/api/sessions/{session_id}/plan/start",
+  [
+   "POST"
+  ],
+  "start_living_plan"
+ ],
+ [
   "/api/blocked-tasks/{blocked_id}",
   [
    "POST"
@@ -1671,6 +1713,27 @@
    "GET"
   ],
   "chat_models"
+ ],
+ [
+  "/api/model-servers/{server_id}/router",
+  [
+   "GET"
+  ],
+  "get_server_router_status"
+ ],
+ [
+  "/api/model-servers/{server_id}/router/load",
+  [
+   "POST"
+  ],
+  "post_server_router_load"
+ ],
+ [
+  "/api/model-servers/{server_id}/router/unload",
+  [
+   "POST"
+  ],
+  "post_server_router_unload"
  ],
  [
   "/api/model-servers/{server_id}/models",
@@ -1832,5 +1895,12 @@
    "POST"
   ],
   "ui_rebuild"
+ ],
+ [
+  "/api/shutdown",
+  [
+   "POST"
+  ],
+  "server_shutdown"
  ]
 ]

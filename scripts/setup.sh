@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 # One-command setup for Glyph (macOS and Linux).
 # Usage:
-#   ./scripts/setup.sh                # full setup: backend, web UI, desktop app
-#   ./scripts/setup.sh --no-electron  # headless / web + CLI only (skips Electron)
+#   ./scripts/setup.sh                  # backend, web UI, and Glyph.app / desktop shortcut
+#   ./scripts/setup.sh --no-app         # skip installing Glyph.app / .desktop shortcut
+#   ./scripts/setup.sh --with-electron  # also install the optional Electron wrapper
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SKIP_ELECTRON=0
+INSTALL_APP=1
+WITH_ELECTRON=0
 for arg in "$@"; do
   case "$arg" in
-    --no-electron) SKIP_ELECTRON=1 ;;
+    --no-app) INSTALL_APP=0 ;;
+    --with-electron) WITH_ELECTRON=1 ;;
+    --no-electron) WITH_ELECTRON=0 ;;
     -h|--help)
-      echo "Usage: ./scripts/setup.sh [--no-electron]"
+      echo "Usage: ./scripts/setup.sh [--no-app] [--with-electron]"
       exit 0
       ;;
     *)
@@ -60,8 +64,13 @@ cd "$ROOT/frontend"
 npm install
 npm run build
 
-if [ "$SKIP_ELECTRON" -eq 0 ]; then
-  echo "==> Installing desktop shell (electron/)"
+if [ "$INSTALL_APP" -eq 1 ]; then
+  echo "==> Installing Glyph app shortcut"
+  "$ROOT/glyph" install-app
+fi
+
+if [ "$WITH_ELECTRON" -eq 1 ]; then
+  echo "==> Installing optional Electron desktop shell (electron/)"
   cd "$ROOT/electron"
   npm install
 fi
@@ -72,9 +81,11 @@ Glyph is ready!
 
 1. Make sure a local model server is running (Ollama, LM Studio, vLLM, llama.cpp,
    or any OpenAI-compatible /v1 endpoint).
-2. Start Glyph:
-   - Desktop app:  cd electron && npm start
-   - Web + CLI:    ./glyph serve   (then open http://127.0.0.1:8765 or run ./glyph)
+2. Open Glyph:
+   - App shortcut:  Open "Glyph" from Spotlight / Applications (or your app menu)
+   - Terminal:      ./glyph app
+   - Inline CLI:    ./glyph
 
+To close Glyph cleanly, click "Quit" in the top bar (or press Ctrl+C / run ./glyph stop).
 On first launch, Glyph automatically detects local model servers and lets you pick a model.
 EOF

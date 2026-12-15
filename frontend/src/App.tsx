@@ -5,7 +5,8 @@ import { ConversationPane } from './components/ConversationPane'
 import type { SendFn } from './components/Composer'
 import { EmptyState } from './components/EmptyState'
 import { Icon } from './components/Icon'
-import { Button } from './components/ui'
+import { Button, Card, PixelGlyph } from './components/ui'
+import { confirmAction } from './store/confirm'
 import { ActivityRail } from './components/ActivityRail'
 import { VariablesPanel } from './components/VariablesPanel'
 import type { ProjectTab } from './components/ProjectPanel'
@@ -113,6 +114,7 @@ export default function App() {
   // Improve, …) instead of dropping the person on Overview to hunt for it.
   const [projectTab, setProjectTab] = useState<ProjectTab>('parts')
   const [connected, setConnected] = useState(true)
+  const [stopped, setStopped] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   // The right rail is hidden until asked for, on every width (store/rail.ts): the top bar's toggle,
   // ⌘K and ⌘. / Ctrl . open it, and a prompt it holds (approval, password, escalation) opens it by
@@ -556,7 +558,50 @@ export default function App() {
 
   const onStop = useStableHandler(() => { if (sessionId) api.stopSession(sessionId) })
 
+  const onQuit = useStableHandler(async () => {
+    const ok = await confirmAction({
+      title: 'Quit Glyph?',
+      body: 'This stops the local Glyph server and any active runs. You can reopen it any time from the Glyph app or terminal.',
+      confirmLabel: 'Quit Glyph',
+      danger: true,
+    })
+    if (!ok) return
+    try {
+      const res = await api.shutdown()
+      if (res?.ok) {
+        conn.current?.close()
+        setStopped(true)
+      }
+    } catch {
+      // Server may have already closed the connection as it exited.
+      conn.current?.close()
+      setStopped(true)
+    }
+  })
+
   if (needsLogin) return <LoginPage />
+  if (stopped) {
+    return (
+      <main className="h-full flex items-center justify-center bg-[var(--bg)] text-[var(--text)] px-4">
+        <Card className="max-w-sm w-full p-6 text-center space-y-4">
+          <div className="flex justify-center">
+            <PixelGlyph size={28} />
+          </div>
+          <div className="space-y-1">
+            <h1 className="text-base font-bold text-[var(--text)]">Glyph has stopped</h1>
+            <p className="text-xs text-[var(--muted)]">
+              The local server shut down cleanly. You can close this window or tab.
+            </p>
+          </div>
+          <div className="flex justify-center">
+            <Button variant="subtle" onClick={() => window.location.reload()}>
+              <Icon name="refresh" size={13} /> Reconnect
+            </Button>
+          </div>
+        </Card>
+      </main>
+    )
+  }
 
   return (
     <>
@@ -567,7 +612,7 @@ export default function App() {
       {/* overflow-hidden: the window is the app's box, and every pane scrolls inside itself — the
           document scrolling hid the top bar and floated the status bar over the composer (16/10). */}
       <div className="relative z-[1] flex flex-col h-full overflow-hidden">
-        <TopBar sessionId={sessionId} connected={connected} />
+        <TopBar sessionId={sessionId} connected={connected} onQuit={onQuit} />
         {!connected && (
           <div className="bg-[var(--danger-btn)] text-[var(--danger)] text-xs text-center py-1 px-3 border-b border-[var(--danger-border)]">
             ⚠ No connection to backend — is the server running? Run <code className="font-mono">glyph serve</code> (or reopen the app). Reconnecting…

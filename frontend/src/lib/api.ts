@@ -1075,6 +1075,9 @@ export const api = {
   rebuildUi: async (): Promise<UiBuild & { ok: boolean }> =>
     (await apiFetch(`${API}/api/ui/rebuild`, { method: 'POST' })).json(),
   uiBuild: async (): Promise<UiBuild> => (await apiFetch(`${API}/api/ui/rebuild`)).json(),
+  /** Gracefully stop the local Glyph server — loopback only. */
+  shutdown: async (): Promise<{ ok: boolean; error?: string }> =>
+    (await apiFetch(`${API}/api/shutdown`, { method: 'POST' })).json(),
 
   async getParts(projectId: string): Promise<{ parts: Part[] }> {
     return (await apiFetch(`${API}/api/projects/${projectId}/parts`)).json()

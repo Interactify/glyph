@@ -11055,6 +11055,23 @@ async def ui_rebuild(request: Request):
     return {"ok": True, **builder.status.view()}
 
 
+def _trigger_shutdown() -> None:
+    """Gracefully stop this server process (triggers FastAPI lifespan shutdown)."""
+    import signal
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+@app.post("/api/shutdown")
+async def server_shutdown(request: Request):
+    """Stop the local Glyph gateway cleanly. Loopback only — never reachable over LAN or Tailscale."""
+    from glyph.auth import peer_is_loopback
+    if not peer_is_loopback(request):
+        return JSONResponse({"ok": False, "error": "Glyph can only be shut down locally"},
+                            status_code=403)
+    asyncio.get_running_loop().call_later(0.15, _trigger_shutdown)
+    return {"ok": True}
+
+
 # ---- websocket (broadcast-only) ------------------------------------------
 @app.websocket("/ws")
 async def ws_endpoint(websocket: WebSocket):

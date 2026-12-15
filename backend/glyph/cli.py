@@ -3,6 +3,8 @@ the desktop app, so it shares projects, sessions, queue and state).
 
 Usage:
   glyph [-p PROJECT] [--resume SESSION] [--theme ID]   # the inline session (no subcommand)
+  glyph app [--background] [--window] # start the gateway (if needed) and open the web UI
+  glyph install-app                   # install a Glyph.app (macOS) or .desktop launcher (Linux)
   glyph status                        # what is running (gateway, search, dev server)
   glyph serve                         # run the backend server (reclaims a stale port)
   glyph stop [--all]                  # stop the gateway; --all also takes search + dev server
@@ -136,6 +138,28 @@ def cmd_serve(_args):
     from glyph.server import main
 
     main()
+
+
+def cmd_app(args):
+    from glyph.launcher import launch_app
+
+    code = launch_app(
+        background=bool(getattr(args, "background", False)),
+        window=bool(getattr(args, "window", False)),
+    )
+    if code:
+        sys.exit(code)
+
+
+def cmd_install_app(_args):
+    from glyph.launcher import install_desktop_launcher
+
+    created = install_desktop_launcher()
+    print(f"Installed Glyph app launcher at: {created}")
+    if sys.platform == "darwin":
+        print("Open it from Spotlight (⌘Space → Glyph), Finder, or drag it to your Dock.")
+    else:
+        print("Open Glyph from your application launcher menu.")
 
 
 def _rebuild_stale_ui(env=os.environ, echo=print) -> None:
@@ -1029,6 +1053,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="glyph", description="Glyph CLI")
     sub = p.add_subparsers(dest="cmd", required=True)
 
+    sa = sub.add_parser("app", aliases=["open"],
+                        help="start Glyph (if needed) and open the web UI")
+    sa.add_argument("--background", action="store_true",
+                    help="start the server in the background and return once the UI opens")
+    sa.add_argument("--window", action="store_true",
+                    help="prefer a dedicated chromeless browser window (--app=) when available")
+    sa.set_defaults(func=cmd_app)
+    sub.add_parser("install-app",
+                   help="install a native Glyph.app (macOS) or .desktop shortcut (Linux)").set_defaults(func=cmd_install_app)
     sub.add_parser("status", help="show what is running (gateway, search, dev server)").set_defaults(func=cmd_status)
     sub.add_parser("serve", help="run the backend server").set_defaults(func=cmd_serve)
     sp = sub.add_parser("stop", help="stop the gateway (frees the port)")

@@ -12,6 +12,7 @@ import { openCommandPalette } from './CommandPalette'
 import { paletteChord } from '../lib/platform'
 import { RailToggle } from './RailToggle'
 import { RouterNodesPanel } from './RouterNodesPanel'
+import { Icon } from './Icon'
 
 // The shell's top bar (spec §1.4): the wordmark, where you are, one pill per model server, ⌘K, and
 // the activity rail's toggle (the rail is hidden until asked for — store/rail.ts).
@@ -264,7 +265,26 @@ export function runningSubagents(messages: Message[] | undefined): number {
   return n
 }
 
-export function TopBar({ sessionId, connected }: { sessionId: string | null; connected: boolean }) {
+function isLocalBrowser(): boolean {
+  try {
+    const conn = (window as unknown as { glyphDesktop?: { connection?: { mode?: string } } }).glyphDesktop?.connection
+    if (conn?.mode === 'remote') return false
+    const h = window.location.hostname
+    return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]'
+  } catch {
+    return false
+  }
+}
+
+export function TopBar({
+  sessionId,
+  connected,
+  onQuit,
+}: {
+  sessionId: string | null
+  connected: boolean
+  onQuit?: () => void
+}) {
   const settings = useSettings((s) => s.settings)
   const ready = useModelStatus((s) => s.status.ready)
   const project = useProjects((s) => s.projects.find((p) => p.id === s.selectedId))
@@ -376,6 +396,18 @@ export function TopBar({ sessionId, connected }: { sessionId: string | null; con
         {chord}
       </button>
       <RailToggle />
+      {onQuit && connected && isLocalBrowser() && (
+        <button
+          type="button"
+          onClick={onQuit}
+          aria-label="Quit Glyph"
+          title="Quit Glyph (stops the local server)"
+          className="g-press shrink-0 flex items-center gap-1.5 text-[12px] text-[var(--muted)] bg-[var(--panel)] border border-[var(--border-soft)] px-2 py-[5px] hover:border-[var(--danger)] hover:text-[var(--danger)]"
+        >
+          <Icon name="power" size={13} />
+          <span className="hidden lg:inline">Quit</span>
+        </button>
+      )}
     </header>
   )
 }

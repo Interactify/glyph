@@ -4,7 +4,7 @@ export type IconName =
   | 'project' | 'session' | 'search' | 'skills' | 'variables' | 'cron' | 'settings'
   | 'play' | 'check' | 'hourglass' | 'x' | 'dot'
   | 'send' | 'stop' | 'pin' | 'edit' | 'delete' | 'copy' | 'plus' | 'export' | 'refresh' | 'branch'
-  | 'menu' | 'activity' | 'folder-plus' | 'archive'
+  | 'menu' | 'activity' | 'folder-plus' | 'archive' | 'power'
   // tool-type icons (used per tool-call so the log shows WHAT kind of action ran)
   | 'globe' | 'terminal' | 'file' | 'code' | 'window' | 'camera' | 'list' | 'question' | 'alert' | 'history' | 'book' | 'shield'
   | 'paperclip'
@@ -25,6 +25,12 @@ const PATHS: Record<IconName, ReactNode> = {
       <rect x="3.5" y="4.5" width="17" height="4" />
       <path d="M5 8.5v10.5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8.5" />
       <line x1="10" y1="12.5" x2="14" y2="12.5" />
+    </>
+  ),
+  power: (
+    <>
+      <line x1="12" y1="3.5" x2="12" y2="11.5" />
+      <path d="M16.9 6.6a7.5 7.5 0 1 1-9.8 0" />
     </>
   ),
   search: (

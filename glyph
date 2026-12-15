@@ -6,6 +6,8 @@
 # because it was the only control they could see. This shim exists so `glyph` is findable
 # from the repo, and so `ln -s` into ~/.local/bin gives you the real thing.
 #
+#   ./glyph app             start Glyph and open it in your browser (click Quit to close)
+#   ./glyph install-app     create Glyph.app (macOS) or desktop launcher (Linux)
 #   ./glyph status          what is running
 #   ./glyph serve           start the gateway
 #   ./glyph stop --all      stop everything

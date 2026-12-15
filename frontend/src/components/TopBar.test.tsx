@@ -249,6 +249,21 @@ describe('the top bar', () => {
     fireEvent.click(screen.getByRole('button', { name: /command palette/i }))
     expect(screen.getByRole('dialog', { name: /command palette/i })).toBeTruthy()
   })
+
+  it('shows the Quit button on localhost when connected and onQuit is given', () => {
+    const onQuit = vi.fn()
+    render(<TopBar sessionId={SID} connected onQuit={onQuit} />)
+    const btn = screen.getByRole('button', { name: /quit glyph/i })
+    fireEvent.click(btn)
+    expect(onQuit).toHaveBeenCalledTimes(1)
+  })
+
+  it('hides the Quit button when disconnected or without onQuit', () => {
+    const { rerender } = render(<TopBar sessionId={SID} connected />)
+    expect(screen.queryByRole('button', { name: /quit glyph/i })).toBeNull()
+    rerender(<TopBar sessionId={SID} connected={false} onQuit={() => {}} />)
+    expect(screen.queryByRole('button', { name: /quit glyph/i })).toBeNull()
+  })
 })
 
 // The activity rail is hidden until asked for (redesign A2 Task 0); its toggle lives here.

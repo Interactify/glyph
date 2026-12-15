@@ -11,18 +11,17 @@ the path there is [docs/roadmap.md](docs/roadmap.md).
 ## Architecture
 
 ```
-Electron shell ──spawns──► Python server (FastAPI, 127.0.0.1:8765)
-   loads the UI                │   serves the built React UI, REST + WebSocket
-                               │
-clients: desktop · browser ◄───┤   agent engine ──► any OpenAI-compatible model server(s)
-         · terminal UI · CLI   │     ├─► shell, files, python, code search, sub-agents
-                               │     ├─► browser (Playwright; Chromium in a Docker container)
-                               │     ├─► web search, MCP servers, …
-                               │   persistence: SQLite (~/.glyph/glyph.db) + files in ~/.glyph/
+Glyph.app / ./glyph app ──► Python server (FastAPI, 127.0.0.1:8765)
+   opens the web UI             │   serves the built React UI, REST + WebSocket
+                                │
+clients: browser · terminal UI ◄┤   agent engine ──► any OpenAI-compatible model server(s)
+         · CLI · (Electron opt) │     ├─► shell, files, python, code search, sub-agents
+                                │     ├─► browser (Playwright; Chromium in a Docker container)
+                                │     ├─► web search, MCP servers, …
+                                │   persistence: SQLite (~/.glyph/glyph.db) + files in ~/.glyph/
 ```
 
-Frontend: React + Vite + Tailwind (`frontend/`). Backend: `backend/glyph/`. Desktop shell:
-`electron/`.
+Frontend: React + Vite + Tailwind (`frontend/`). Backend: `backend/glyph/`. Optional Electron wrapper: `electron/`.
 
 ## Prerequisites
 
@@ -43,10 +42,12 @@ Frontend: React + Vite + Tailwind (`frontend/`). Backend: `backend/glyph/`. Desk
 ## Quickstart
 
 ```bash
-./scripts/setup.sh                 # backend, Playwright Chromium, web UI, desktop app
-# or for headless / web + CLI only:
-./scripts/setup.sh --no-electron
+./scripts/setup.sh                 # backend, Playwright Chromium, web UI, and Glyph.app / desktop shortcut
 ```
+
+Then open **Glyph** from Spotlight / Applications (macOS) or your application menu (Linux) — or
+run `./glyph app` from the terminal. To close Glyph cleanly, click **Quit** in the top bar (or
+press `Ctrl+C` / run `./glyph stop`).
 
 Or install each part manually:
 
@@ -57,40 +58,38 @@ uv venv --python 3.11 .venv
 uv pip install -e ".[dev]"
 .venv/bin/python -m playwright install chromium
 
-# Frontend (install + build so `./glyph serve` can serve the web UI)
+# Frontend (install + build so Glyph serves the web UI directly)
 cd ../frontend
 npm install
 npm run build
 
-# Desktop shell (optional)
-cd ../electron
-npm install
+# Optional: create ~/Applications/Glyph.app (macOS) or ~/.local/share/applications/glyph.desktop (Linux)
+cd .. && ./glyph install-app
 ```
 
 ## Run
 
-### Desktop app
+### App (recommended — no Electron needed)
 
 ```bash
-cd electron && npm start
+./glyph app             # start Glyph and open the UI in your browser
+./glyph app --window    # open in a dedicated chromeless browser window (Chrome/Brave/Edge)
 ```
 
-`npm start` builds the frontend, starts the Python server as a sidecar, waits for it, and opens the
-window. `npm run start:nobuild` skips the build when it is already fresh. **File → Connect to
-server…** points the desktop app at a Glyph server on another machine instead of starting its own.
-
-**Dev mode** (hot reload): `cd electron && npm run dev` also starts the frontend's Vite server
-(port 5273, proxying `/api` and `/ws` to 8765) and loads the UI from it.
+Or double-click **Glyph** in Applications / Spotlight (created by `./scripts/setup.sh` or
+`./glyph install-app`). Clicking **Quit** in the top bar shuts down the local server cleanly (only
+available on `localhost`).
 
 ### Terminal and CLI
 
-One server, many clients: the desktop app, a browser, the terminal UI and the CLI all talk to the same
-gateway and share projects, sessions and the queue. `./glyph` in the repo root is the entry point;
-to have `glyph` on your PATH, link the virtualenv's script
+One server, many clients: the web UI, the terminal UI and the CLI all talk to the same gateway and
+share projects, sessions and the queue. `./glyph` in the repo root is the entry point; to have
+`glyph` on your PATH, link the virtualenv's script
 (`ln -s "$PWD/backend/.venv/bin/glyph" ~/.local/bin/glyph`).
 
 ```bash
-./glyph serve           # start the gateway (http://127.0.0.1:8765; reclaims a stale port)
+./glyph app             # start Glyph (if needed) and open the web UI
+./glyph serve           # start the gateway without opening a browser (http://127.0.0.1:8765)
 ./glyph status          # what is running: gateway, search container, frontend dev server
 ./glyph                 # the inline session in this terminal (-p PROJECT, --resume SESSION)
 ./glyph chat            # full-screen terminal UI (Textual)
@@ -98,6 +97,13 @@ to have `glyph` on your PATH, link the virtualenv's script
 ./glyph stop --all      # also stop a frontend hot-reload dev server
 ./glyph --help          # every subcommand
 ```
+
+### Optional Electron wrapper
+
+If you prefer a standalone Electron window (including connecting to a remote Glyph server via
+**File → Connect to server…**), install it with `./scripts/setup.sh --with-electron` (or
+`cd electron && npm install`) and run `cd electron && npm start` (or `npm run dev` for frontend hot
+reload).
 
 With the frontend built (`npm run build` in `frontend/`), the gateway also serves the web UI at
 http://127.0.0.1:8765.
