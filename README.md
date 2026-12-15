@@ -69,16 +69,17 @@ cd .. && ./glyph install-app
 
 ## Run
 
-### App (recommended — no Electron needed)
+### App (recommended — lightweight native window, no Electron needed)
 
 ```bash
-./glyph app             # start Glyph and open the UI in your browser
-./glyph app --window    # open in a dedicated chromeless browser window (Chrome/Brave/Edge)
+./glyph app             # start Glyph and open it in its own native desktop window
+./glyph app --browser   # open in your default web browser instead
 ```
 
-Or double-click **Glyph** in Applications / Spotlight (created by `./scripts/setup.sh` or
-`./glyph install-app`). Clicking **Quit** in the top bar shuts down the local server cleanly (only
-available on `localhost`).
+Or open **Glyph** from Spotlight / Applications (created by `./scripts/setup.sh` or
+`./glyph install-app`). Closing the window (⌘Q / close button) — or clicking **Quit** in the top
+bar — cleanly shuts down the local server. (On headless Linux or systems without a native webview,
+`./glyph app` automatically falls back to your browser.)
 
 ### Terminal and CLI
 

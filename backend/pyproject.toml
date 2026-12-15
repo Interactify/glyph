@@ -40,6 +40,9 @@ dependencies = [
     # The inline CLI colours code blocks with the theme's own token map (cli_session/theme.py).
     # rich requires it too, but a package you import is a package you depend on.
     "pygments>=2.13",
+    # Lightweight native OS webview window for `glyph app` and Glyph.app (WKWebView on macOS,
+    # WebKitGTK/Qt on Linux — no 300 MB Electron download). Falls back to browser if headless.
+    "pywebview>=5.0",
 ]
 
 [project.scripts]

@@ -1,9 +1,8 @@
-"""Tests for the no-Electron app launcher (`glyph app`, `glyph install-app`) and `POST /api/shutdown`."""
+"""Tests for the native desktop window launcher (`glyph app`, `glyph install-app`) and `POST /api/shutdown`."""
 from __future__ import annotations
 
 import os
 import stat
-from pathlib import Path
 
 from fastapi.testclient import TestClient
 
@@ -35,21 +34,21 @@ def test_shutdown_triggers_graceful_stop_from_loopback(monkeypatch, tmp_path):
         assert r.json() == {"ok": True}
 
 
-def test_launch_app_opens_browser_immediately_when_already_running():
-    opened: list[str] = []
+def test_launch_app_opens_native_window_by_default_when_already_running():
+    opened: list[tuple] = []
     started: list[int] = []
     code = launcher.launch_app(
         is_up=lambda: True,
-        opener=opened.append,
+        native_opener=lambda url, owned_proc=None, log_path=None: opened.append((url, owned_proc)),
         run_server=lambda: started.append(1),
         rebuild_ui=lambda: started.append(2),
     )
     assert code == 0
-    assert opened == [launcher.app_url()]
+    assert opened == [(launcher.app_url(), None)]
     assert started == []
 
 
-def test_launch_app_foreground_rebuilds_starts_server_and_opens(monkeypatch):
+def test_launch_app_browser_mode_foreground_rebuilds_starts_server_and_opens(monkeypatch):
     opened: list[str] = []
     events: list[str] = []
     monkeypatch.setattr(launcher, "wait_until_ready", lambda url, **kw: True)
@@ -58,6 +57,7 @@ def test_launch_app_foreground_rebuilds_starts_server_and_opens(monkeypatch):
         events.append("server")
 
     code = launcher.launch_app(
+        browser=True,
         is_up=lambda: False,
         rebuild_ui=lambda: events.append("ui"),
         opener=opened.append,
@@ -65,6 +65,21 @@ def test_launch_app_foreground_rebuilds_starts_server_and_opens(monkeypatch):
     )
     assert code == 0
     assert events == ["ui", "server"]
+
+
+def test_launch_app_falls_back_to_browser_if_native_window_fails():
+    opened: list[str] = []
+
+    def boom(url, owned_proc=None, log_path=None):
+        raise RuntimeError("no display")
+
+    code = launcher.launch_app(
+        is_up=lambda: True,
+        native_opener=boom,
+        opener=opened.append,
+    )
+    assert code == 0
+    assert opened == [launcher.app_url()]
 
 
 def test_install_desktop_launcher_macos(tmp_path):
@@ -78,11 +93,14 @@ def test_install_desktop_launcher_macos(tmp_path):
     assert app == home / "Applications" / "Glyph.app"
     plist = (app / "Contents" / "Info.plist").read_text(encoding="utf-8")
     assert "<string>Glyph</string>" in plist
+    assert "LSUIElement" not in plist
     assert (app / "Contents" / "Resources" / "icon.icns").read_bytes() == b"icns"
     exe = app / "Contents" / "MacOS" / "Glyph"
     assert exe.is_file()
     assert exe.stat().st_mode & stat.S_IXUSR
-    assert "app --background" in exe.read_text(encoding="utf-8")
+    script = exe.read_text(encoding="utf-8")
+    assert " app " in script
+    assert "--background" not in script
 
 
 def test_install_desktop_launcher_linux(tmp_path):
@@ -96,6 +114,7 @@ def test_install_desktop_launcher_linux(tmp_path):
     assert desktop == home / ".local" / "share" / "applications" / "glyph.desktop"
     body = desktop.read_text(encoding="utf-8")
     assert "Name=Glyph" in body
-    assert "app --background" in body
+    assert "glyph app" in body
+    assert "--background" not in body
     assert str(repo / "electron" / "icon.png") in body
     assert os.access(desktop, os.X_OK)

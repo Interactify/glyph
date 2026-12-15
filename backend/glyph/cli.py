@@ -144,6 +144,7 @@ def cmd_app(args):
     from glyph.launcher import launch_app
 
     code = launch_app(
+        browser=bool(getattr(args, "browser", False)),
         background=bool(getattr(args, "background", False)),
         window=bool(getattr(args, "window", False)),
     )
@@ -1054,11 +1055,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sa = sub.add_parser("app", aliases=["open"],
-                        help="start Glyph (if needed) and open the web UI")
+                        help="start Glyph (if needed) and open it in its own desktop window")
+    sa.add_argument("--browser", action="store_true",
+                    help="open in your web browser instead of the native desktop window")
     sa.add_argument("--background", action="store_true",
-                    help="start the server in the background and return once the UI opens")
+                    help="start the server in the background and open in your browser")
     sa.add_argument("--window", action="store_true",
-                    help="prefer a dedicated chromeless browser window (--app=) when available")
+                    help="open in a chromeless browser window (--app=) instead of the native webview")
     sa.set_defaults(func=cmd_app)
     sub.add_parser("install-app",
                    help="install a native Glyph.app (macOS) or .desktop shortcut (Linux)").set_defaults(func=cmd_install_app)
