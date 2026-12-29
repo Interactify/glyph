@@ -708,3 +708,31 @@ async def test_commands_without_pw_input_get_devnull_stdin_and_do_not_hang(tool)
     assert res["ok"] is True
     assert res["timed_out"] is False
     assert res["stdout"].strip() == "done"
+
+
+async def test_glyph_port_guard_blocks_binding_and_killing_own_server(tool):
+    """Regression (2026-12-19 td-glm): agents must never start a server on Glyph's own port or
+    kill processes on it (killing Glyph itself), while read-only checks stay allowed."""
+    from glyph.tools.shell import glyph_port_refusal
+
+    # Blocked: binding or killing Glyph's port (8765) or killing glyph.server
+    assert glyph_port_refusal("python3 -m http.server 8765 --bind 127.0.0.1", port=8765) is not None
+    assert glyph_port_refusal("uvicorn app:app --port 8765", port=8765) is not None
+    assert glyph_port_refusal("PORT=8765 node server.js", port=8765) is not None
+    assert glyph_port_refusal('pkill -f "http.server 8765"', port=8765) is not None
+    assert glyph_port_refusal("kill $(lsof -t -iTCP:8765)", port=8765) is not None
+    assert glyph_port_refusal("pkill -f glyph.server", port=8765) is not None
+
+    # Allowed: other ports, and read-only inspection of 8765
+    assert glyph_port_refusal("python3 -m http.server 9090 --bind 127.0.0.1", port=8765) is None
+    assert glyph_port_refusal("curl -s http://localhost:8765/health", port=8765) is None
+    assert glyph_port_refusal("lsof -nP -iTCP:8765 -sTCP:LISTEN", port=8765) is None
+    assert glyph_port_refusal(
+        "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:8765/health')\"",
+        port=8765,
+    ) is None
+
+    # End-to-end refusal through ShellTool
+    res = await tool.run(ShellArgs(command="python3 -m http.server 8765"))
+    assert res["ok"] is False and res.get("denied") is True
+    assert "8765" in res["stderr"]

@@ -3,6 +3,10 @@ import type { BillRow, LeftProcess, LeftResult, LeftState, SecondOpinionReview, 
 import type { SpokenBehaviour } from '../lib/api'
 import type { TimelineItem, JoinSnapshot } from '../lib/api'
 import { flushAllBatchers } from '../lib/frameBatch'
+import {
+  describeStreamingWrite, parseCompletedFileWrite, parseStreamingFileCall, utf8Bytes,
+  type ParsedFileWrite,
+} from '../lib/streamFileWrite'
 
 /** One more time behaviour `name` spoke, summed into a first-spoken-first tally. */
 function tallySpoken(prev: SpokenBehaviour[], name: string, tokens: number): SpokenBehaviour[] {
@@ -128,10 +132,20 @@ function fileWriteFromArgs(argsRaw: string, at: number): FileWrite | null {
   return { path, folder, name, content, bytes, status: 'writing', at }
 }
 
+export type StreamingWriteDraft = {
+  index: number
+  id: string
+  tool: string
+  argsRaw: string
+  parsed: ParsedFileWrite | null
+  startedAt: number
+}
+
 const COCKPIT_LOG_CAP = 200
 const STREAM_CAP = 4000
+const STREAM_WRITE_ARGS_CAP = 200_000
 
-export type SubagentNow = { kind: 'step' | 'thinking'; stepId?: string; text: string; seq: number }
+export type SubagentNow = { kind: 'step' | 'thinking' | 'writing'; stepId?: string; text: string; seq: number }
 
 export type Slice = {
   subagentStart?: Record<string, number>
@@ -195,6 +209,13 @@ export type Slice = {
   // File-activity model for the IDE cockpit (ephemeral, per current run/task)
   files: FileWrite[]
   fileIx: Record<string, number>  // tool-call id → index into files (for status transitions)
+  streamFileIx?: Record<string, number> // `${delegation_id || ''}#${index}` → index into files while streaming
+  // Live streaming file-write tool calls (from `tool_call_delta` while the LLM writes a file).
+  streamingWrites: StreamingWriteDraft[]
+  subagentStreamingWrites?: Record<string, StreamingWriteDraft[]>
+  // Recently completed (or finishing) file writes per running sub-agent so the live card in the
+  // main conversation settles into a compact expandable 1-line receipt instead of vanishing.
+  subagentRecentWrites?: Record<string, ActivityRow[]>
   // Running tail of assistant+reasoning token deltas for the current task (ephemeral, capped).
   // The primary "still alive" signal for the IDE cockpit's stream ticker between file writes.
   streamBuffer: string
@@ -238,6 +259,10 @@ export const EMPTY_SLICE: Slice = {
   operating: '',
   files: [],
   fileIx: {},
+  streamFileIx: {},
+  streamingWrites: [],
+  subagentStreamingWrites: {},
+  subagentRecentWrites: {},
   streamBuffer: '',
 }
 
@@ -326,6 +351,44 @@ function nowThinking(prev: SubagentNow | undefined, delta: string): SubagentNow 
   return { kind: 'thinking', text: delta.slice(-NOW_CAP), seq: (prev?.seq ?? 0) + 1 }
 }
 
+function nowWriting(prev: SubagentNow | undefined, text: string): SubagentNow {
+  if (prev?.kind === 'writing') {
+    return { ...prev, text }  // same stretch: same seq (no animation jitter per chunk)
+  }
+  return { kind: 'writing', text, seq: (prev?.seq ?? 0) + 1 }
+}
+
+function upsertStreamingWrite(
+  list: readonly StreamingWriteDraft[],
+  e: { index: number; id: string; tool: string; args_delta: string; reset?: boolean },
+  now: number,
+): { list: StreamingWriteDraft[]; draft: StreamingWriteDraft } {
+  const idx = list.findIndex((d) => d.index === e.index)
+  const prev = idx >= 0 && !e.reset ? list[idx] : null
+  const nextRaw = ((prev ? prev.argsRaw : '') + (e.args_delta || '')).slice(0, STREAM_WRITE_ARGS_CAP)
+  const tool = e.tool || prev?.tool || ''
+  const id = e.id || prev?.id || `call_${e.index}`
+  const parsed = parseStreamingFileCall(tool, nextRaw)
+  const draft: StreamingWriteDraft = {
+    index: e.index,
+    id,
+    tool,
+    argsRaw: nextRaw,
+    parsed,
+    startedAt: prev ? prev.startedAt : now,
+  }
+  const next = list.slice()
+  if (idx >= 0) next[idx] = draft
+  else next.push(draft)
+  return { list: next, draft }
+}
+
+function dropStreamingWrite(list: readonly StreamingWriteDraft[], callId: string): StreamingWriteDraft[] {
+  if (list.length === 0) return list as StreamingWriteDraft[]
+  const byId = list.filter((d) => d.id !== callId)
+  return byId.length < list.length ? byId : []
+}
+
 // A run that ended leaves nothing working — nor anything waiting to land: that landing never came.
 const unsettled = (m: Message) => (m.role === 'subagent' || m.role === 'tool')
   && (m.status === 'running' || (m.role === 'subagent' && m.status === 'landing'))
@@ -364,12 +427,17 @@ export function reduceSlice(s: Slice, e: ServerEvent & { session_id?: string }):
       // is mid-sentence or waiting (see tool_call_start). Without guarding `model`, a worker on a
       // different model (e.g. Qwen on Node 2) overwrote the main strip row's label for the rest
       // of the orchestrator's run.
-      const drafts = e.delegation_id ? {} : { draft: '', reasoningDraft: '' }
+      const drafts = e.delegation_id
+        ? {
+            subagentStreamingWrites: { ...(s.subagentStreamingWrites || {}), [e.delegation_id]: [] },
+            subagentRecentWrites: { ...(s.subagentRecentWrites || {}), [e.delegation_id]: [] },
+          }
+        : { draft: '', reasoningDraft: '', streamingWrites: [], subagentRecentWrites: {} }
       const mainMeta = e.delegation_id
         ? {}
         : { currentTask: e.task, model: e.model || s.model, contextLabel: '' }
       const base = { ...s, ...since, running: true, ...drafts, ...mainMeta, plan: [], runStartedAt: Date.now(),
-                     loopProgress: null, files: [], fileIx: {}, streamBuffer: '' }
+                     loopProgress: null, files: [], fileIx: {}, streamFileIx: {}, streamBuffer: '' }
       // Sub-agent (delegation) run boundaries must NOT wipe the cockpit — only the top-level
       // run does. Each plan leaf/verifier emits its own run_started (tagged with delegation_id);
       // clearing currentActivity/cockpitLog there erased the activity set by activity_phase and
@@ -447,17 +515,78 @@ export function reduceSlice(s: Slice, e: ServerEvent & { session_id?: string }):
                subagentReasoning: subReasoning, subagentNow: subNowR,
                streamBuffer: (s.streamBuffer + e.delta).slice(-STREAM_CAP) }
     }
+    case 'tool_call_delta': {
+      const now = Date.now()
+      const did = e.delegation_id || null
+      let streamingWrites = s.streamingWrites
+      let subagentStreamingWrites = s.subagentStreamingWrites
+      let subagentNow = s.subagentNow
+      let draft: StreamingWriteDraft
+      if (did) {
+        const prevMap = s.subagentStreamingWrites || {}
+        const res = upsertStreamingWrite(prevMap[did] || [], e, now)
+        draft = res.draft
+        subagentStreamingWrites = { ...prevMap, [did]: res.list }
+        if (draft.parsed) {
+          subagentNow = {
+            ...(s.subagentNow || {}),
+            [did]: nowWriting((s.subagentNow || {})[did], describeStreamingWrite(draft.parsed)),
+          }
+        }
+      } else {
+        const res = upsertStreamingWrite(s.streamingWrites, e, now)
+        draft = res.draft
+        streamingWrites = res.list
+      }
+      // Feed live `write`/`append` progress into the IDE cockpit's file list as well so it
+      // streams character-by-character before `tool_call_start` arrives.
+      let files = s.files
+      let streamFileIx = s.streamFileIx || {}
+      const p = draft.parsed
+      if (p && (p.kind === 'write' || p.kind === 'append') && p.path) {
+        const key = `${did || ''}#${e.index}`
+        const existingIx = streamFileIx[key]
+        const row: FileWrite = {
+          path: p.path,
+          folder: p.folder,
+          name: p.name,
+          content: p.content,
+          bytes: utf8Bytes(p.content),
+          status: 'writing',
+          at: draft.startedAt,
+        }
+        if (existingIx != null && files[existingIx] && files[existingIx].status === 'writing') {
+          files = files.slice()
+          files[existingIx] = row
+        } else {
+          streamFileIx = { ...streamFileIx, [key]: files.length }
+          files = [...files, row]
+        }
+      }
+      return { ...s, streamingWrites, subagentStreamingWrites, subagentNow, files, streamFileIx }
+    }
     case 'tool_call_start': {
-      // The orchestrator's own step ends its narration: what it said before the call becomes a
-      // thought. A SUB-AGENT's step ends nothing here — a background sub-agent works while the
+      // The orchestrator's own step ends its narration AND this turn's reasoning: both are kept
+      // chronologically right above the step they led to (and folded cleanly by workFold once an
+      // answer lands) so reasoning never vanishes or gets overwritten by the next turn.
+      // A SUB-AGENT's step ends nothing here — a background sub-agent works while the
       // orchestrator streams its answer, and flushing on its steps chopped that answer into a dozen
       // mid-word thoughts shown above the same answer in full (16/10).
       const own = !e.delegation_id
       const thought = own ? s.draft.trim() : ''
       const keepThought = thought.length > 0 && !looksLikeToolCall(thought)
+      const reasoning = own ? s.reasoningDraft.trim() : ''
       const now = Date.now()
       const extra: Message[] = []
-      if (keepThought) extra.push({ id: nextId(), role: 'thought', content: thought, at: now })
+      if (keepThought || reasoning) {
+        extra.push({
+          id: nextId(),
+          role: 'thought',
+          content: keepThought ? thought : '',
+          ...(reasoning ? { reasoning } : {}),
+          at: now,
+        })
+      }
       // The checklist is shown as the checklist card, not in the inline log — and a
       // SUB-AGENT's step is not a line in this conversation at all. It still reaches the right
       // rail (activity, below) and its own thread; one real session had 7,004 of them against
@@ -479,13 +608,49 @@ export function reduceSlice(s: Slice, e: ServerEvent & { session_id?: string }):
         newLog = [...newLog, toolEntry].slice(-COCKPIT_LOG_CAP)
       }
       // File-activity model: capture a `files` write (path+content) as a FileWrite row.
+      // If `tool_call_delta` already created a live writing row for this path, upgrade it in place
+      // instead of duplicating it.
       let files = s.files
       let fileIx = s.fileIx
+      let streamFileIx = s.streamFileIx || {}
       if (e.tool === 'files') {
         const fw = fileWriteFromArgs(e.args_raw, now)
         if (fw) {
-          fileIx = { ...fileIx, [e.id]: files.length }
-          files = [...files, fw]
+          const prefix = `${e.delegation_id || ''}#`
+          const matchKey = Object.keys(streamFileIx).find((k) => {
+            if (!k.startsWith(prefix)) return false
+            const ix = streamFileIx[k]
+            return files[ix] && files[ix].status === 'writing' && files[ix].path === fw.path
+          })
+          if (matchKey != null) {
+            const ix = streamFileIx[matchKey]
+            files = files.slice()
+            files[ix] = { ...fw, at: files[ix].at }
+            fileIx = { ...fileIx, [e.id]: ix }
+            const { [matchKey]: _drop, ...restStream } = streamFileIx
+            streamFileIx = restStream
+          } else {
+            fileIx = { ...fileIx, [e.id]: files.length }
+            files = [...files, fw]
+          }
+        }
+      }
+      // Drop the live streaming draft now that the real tool_call_start has arrived.
+      const streamingWrites = !e.delegation_id ? dropStreamingWrite(s.streamingWrites, e.id) : s.streamingWrites
+      const subagentStreamingWrites = e.delegation_id && s.subagentStreamingWrites?.[e.delegation_id]?.length
+        ? { ...s.subagentStreamingWrites, [e.delegation_id]: dropStreamingWrite(s.subagentStreamingWrites[e.delegation_id], e.id) }
+        : s.subagentStreamingWrites
+      // For a sub-agent's file write/append/edit, keep a compact receipt in the active view so the
+      // live card smoothly settles into a 1-line expandable row instead of vanishing.
+      let subagentRecentWrites = s.subagentRecentWrites
+      if (e.delegation_id && parseCompletedFileWrite(e.tool, e.args_raw)) {
+        const prev = (s.subagentRecentWrites || {})[e.delegation_id] || []
+        const receipt: ActivityRow = {
+          id: e.id, tool: e.tool, args: e.args_raw, status: 'running', summary: '', at: now, delegation_id: e.delegation_id,
+        }
+        subagentRecentWrites = {
+          ...(s.subagentRecentWrites || {}),
+          [e.delegation_id]: [...prev.filter((r) => r.id !== e.id), receipt].slice(-8),
         }
       }
       // A step starting is what that sub-agent is doing now — and it ENDS the thought before it,
@@ -494,8 +659,10 @@ export function reduceSlice(s: Slice, e: ServerEvent & { session_id?: string }):
         ? { ...(s.subagentNow || {}),
             [e.delegation_id]: nowStep((s.subagentNow || {})[e.delegation_id], e.id) }
         : s.subagentNow
-      return { ...s, draft: own ? '' : s.draft, messages: [...s.messages, ...extra], activity, cockpitLog: newLog,
-               files, fileIx, subagentNow: subNowStart }
+      return { ...s, draft: own ? '' : s.draft, reasoningDraft: own ? '' : s.reasoningDraft,
+               messages: [...s.messages, ...extra], activity, cockpitLog: newLog,
+               files, fileIx, streamFileIx, streamingWrites, subagentStreamingWrites, subagentRecentWrites,
+               subagentNow: subNowStart }
     }
     case 'tool_call_result': {
       // Only the conversation's OWN checklist is its card. A sub-agent's used to land there too,
@@ -521,6 +688,18 @@ export function reduceSlice(s: Slice, e: ServerEvent & { session_id?: string }):
         files = files.slice()
         files[ix] = { ...files[ix], status: e.ok ? 'done' : 'error' }
       }
+      // Update matching sub-agent file-write receipt (if any) with the finished status/result/ms.
+      let subagentRecentWrites = s.subagentRecentWrites
+      if (e.delegation_id && s.subagentRecentWrites?.[e.delegation_id]?.some((r) => r.id === e.id)) {
+        subagentRecentWrites = {
+          ...s.subagentRecentWrites,
+          [e.delegation_id]: s.subagentRecentWrites[e.delegation_id].map((r) =>
+            r.id === e.id
+              ? { ...r, status, summary: e.summary, result: e.result, ms: e.ms, hasShot: !!e.has_screenshot, hasVideo: !!e.has_video }
+              : r,
+          ),
+        }
+      }
       return {
         ...s,
         // Scoped to tool rows: refId now names two different things — a tool event on a
@@ -536,6 +715,7 @@ export function reduceSlice(s: Slice, e: ServerEvent & { session_id?: string }):
         ),
         cockpitLog: newLog,
         files,
+        subagentRecentWrites,
       }
     }
     case 'tool_call_progress': {
@@ -555,15 +735,19 @@ export function reduceSlice(s: Slice, e: ServerEvent & { session_id?: string }):
     case 'assistant_message_complete': {
       // Internal control-signal messages (e.g. the STUCK sentinel) are captured server-side for
       // the executor/orchestrator — never render them raw. The turn still ends, so clear drafts.
-      if (e.internal) return { ...s, draft: '', reasoningDraft: '' }
+      if (e.internal) return { ...s, draft: '', reasoningDraft: '', streamingWrites: [] }
       // A sub-agent's final message reaches us through the parent's emit. Rendering it as an
       // assistant message puts a sub-agent's words in the orchestrator's mouth; the text is
       // kept as the delegation's result and read from its own thread.
       // Nor is its end the orchestrator's: the orchestrator's live answer stays.
-      if (e.delegation_id) return s
+      if (e.delegation_id) {
+        return s.subagentStreamingWrites?.[e.delegation_id]?.length
+          ? { ...s, subagentStreamingWrites: { ...s.subagentStreamingWrites, [e.delegation_id]: [] } }
+          : s
+      }
       const ms = s.runStartedAt ? Date.now() - s.runStartedAt : undefined
       const reasoning = s.reasoningDraft || e.reasoning || undefined
-      return { ...s, draft: '', reasoningDraft: '',
+      return { ...s, draft: '', reasoningDraft: '', streamingWrites: [],
                messages: [...s.messages, { id: nextId(), role: 'assistant', content: e.content, ms, reasoning, at: Date.now() }] }
     }
     case 'knowledge_used': {
@@ -616,6 +800,7 @@ export function reduceSlice(s: Slice, e: ServerEvent & { session_id?: string }):
       return { ...s, lastStatus: e.status, messages: settleSubagents(s.messages), ...settleSteps(s, null),
                workingSince: e.status === 'paused' ? s.workingSince : 0,
                running: false, draft: '', reasoningDraft: '', currentTask: '', loopProgress: null,
+               streamingWrites: [], subagentStreamingWrites: {}, subagentRecentWrites: {}, streamFileIx: {},
                subagentDraft: {}, subagentReasoning: {}, subagentNow: {} }
     case 'behaviour_spoke': {
       const spoken = tallySpoken(s.spoken ?? [], e.name, e.tokens || 0)
@@ -674,6 +859,8 @@ export function reduceSlice(s: Slice, e: ServerEvent & { session_id?: string }):
       const { [e.id]: _d, ...restDraft } = s.subagentDraft || {}
       const { [e.id]: _r, ...restReasoning } = s.subagentReasoning || {}
       const { [e.id]: _n, ...restNow } = s.subagentNow || {}
+      const { [e.id]: _w, ...restSw } = s.subagentStreamingWrites || {}
+      const { [e.id]: _rw, ...restRw } = s.subagentRecentWrites || {}
       const began = (s.subagentStart || {})[e.id]
       const ms = began ? Date.now() - began : undefined
       // Three outcomes, because there are three: a run you stopped, or one that hit its
@@ -690,10 +877,10 @@ export function reduceSlice(s: Slice, e: ServerEvent & { session_id?: string }):
                          ...(e.review ? { review: e.review } : {}),
                          ...(e.review?.answer ? { answerDigest: e.review.answer } : {}) }
         return { ...s, messages, subagentDraft: restDraft, subagentReasoning: restReasoning,
-                 subagentNow: restNow, ...settleSteps(s, e.id) }
+                 subagentNow: restNow, subagentStreamingWrites: restSw, subagentRecentWrites: restRw, ...settleSteps(s, e.id) }
       }
       // Nobody saw it start (a session rehydrated mid-run): it still gets its line.
-      return { ...s, ...settleSteps(s, e.id), messages: [...s.messages, {
+      return { ...s, subagentStreamingWrites: restSw, subagentRecentWrites: restRw, ...settleSteps(s, e.id), messages: [...s.messages, {
         id: nextId(), role: 'subagent', content: (s.subagentTask || {})[e.id] || 'Sub-agent',
         refId: e.id, ms, status, at: Date.now(), ...(e.result ? { summary: e.result } : {}),
         ...(e.review ? { review: e.review } : {}),
@@ -723,8 +910,12 @@ export function reduceSlice(s: Slice, e: ServerEvent & { session_id?: string }):
     case 'run_finished': {
       // A sub-agent's own run_finished settles nothing — the plan it belongs to carries on, and the
       // orchestrator's live answer (it may be mid-sentence) stays.
-      if (e.delegation_id) return { ...s, ...settleSteps(s, e.delegation_id) }
-      const base = { ...s, draft: '', reasoningDraft: '', currentTask: '', loopProgress: null }
+      if (e.delegation_id) {
+        const { [e.delegation_id]: _w, ...restSw } = s.subagentStreamingWrites || {}
+        const { [e.delegation_id]: _rw, ...restRw } = s.subagentRecentWrites || {}
+        return { ...s, subagentStreamingWrites: restSw, subagentRecentWrites: restRw, ...settleSteps(s, e.delegation_id) }
+      }
+      const base = { ...s, draft: '', reasoningDraft: '', streamingWrites: [], subagentRecentWrites: {}, streamFileIx: {}, currentTask: '', loopProgress: null }
       // (A sub-agent finishing must not flip the main run's running flag off mid-plan, and for
       // the same reason must not settle the plan — that would freeze it the moment the first
       // delegated step returned.)
@@ -749,10 +940,13 @@ export function reduceSlice(s: Slice, e: ServerEvent & { session_id?: string }):
       // A sub-agent's failure is that sub-agent's: the plan that ran it carries on, so it must
       // not read the whole session as stopped, nor mark every other sub-agent stopped.
       if (e.delegation_id) {
-        return { ...s, ...settleSteps(s, e.delegation_id),
+        const { [e.delegation_id]: _w, ...restSw } = s.subagentStreamingWrites || {}
+        const { [e.delegation_id]: _rw, ...restRw } = s.subagentRecentWrites || {}
+        return { ...s, subagentStreamingWrites: restSw, subagentRecentWrites: restRw, ...settleSteps(s, e.delegation_id),
                  messages: [...s.messages, { id: nextId(), role: 'error', content: e.message }] }
       }
-      return { ...s, running: false, draft: '', reasoningDraft: '', currentTask: '', workingSince: 0, operating: '',
+      return { ...s, running: false, draft: '', reasoningDraft: '', streamingWrites: [], subagentStreamingWrites: {},
+               subagentRecentWrites: {}, streamFileIx: {}, currentTask: '', workingSince: 0, operating: '',
                messages: [...settleSubagents(s.messages),
                           { id: nextId(), role: 'error', content: e.message }],
                ...settleSteps(s, null) }
@@ -822,7 +1016,7 @@ function historyFromTimeline(items: TimelineItem[]): History {
       if (it.role === 'user' || it.role === 'assistant') {
         messages.push({ id: nextId(), role: it.role, content, reasoning: it.reasoning || undefined, at })
       } else if (it.role === 'thought') {
-        messages.push({ id: nextId(), role: 'thought', content, at })
+        messages.push({ id: nextId(), role: 'thought', content, reasoning: it.reasoning || undefined, at })
       } else if (it.role === 'learned') {
         messages.push({ id: nextId(), role: 'learned', content, at })
       } else if (it.role === 'summary') {
@@ -960,6 +1154,7 @@ export function applyStamped(s: Slice, e: Stamped): Slice {
 // lets the tail say them again.
 const IN_FLIGHT_CLEARED: Partial<Slice> = {
   draft: '', reasoningDraft: '', subagentDraft: {}, subagentReasoning: {}, subagentNow: {},
+  streamingWrites: [], subagentStreamingWrites: {}, subagentRecentWrites: {}, streamFileIx: {},
   currentActivity: null, cockpitLog: [], files: [], fileIx: {}, streamBuffer: '', loopProgress: null,
 }
 
@@ -987,8 +1182,10 @@ export function applyJoin(s: Slice, j: JoinSnapshot): Slice {
   const sameRun = s.loaded && s.epoch === live.epoch
   const straddler = live.tail.find((e) => (e.seq_first ?? e.seq ?? 0) <= seen && (e.seq ?? 0) > seen)
   const fold = s.foldRun
-  // A token entry is cut by what this tab applied of it; progress replaces, so it applies whole.
+  // A token entry is cut by what this tab applied of it; progress (and reset tool_call_delta)
+  // replace whole, so they apply without character slicing.
   const cuttable = !straddler || straddler.type === 'tool_call_progress'
+    || (straddler.type === 'tool_call_delta' && !!(straddler as { reset?: boolean }).reset)
     || (isToken(straddler) && !!fold && fold.seq === seen && fold.key === foldKey(straddler))
   const carryOn = sameRun && seen >= live.persisted_upto && cuttable
   let out: Slice
@@ -1101,7 +1298,8 @@ export const useSessionState = create<State>((set, get) => {
         const past = historyFromTimeline(items)
         if (s.messages.length > 0 || s.activity.length > 0) return { ...s, ...mergeLive(s, past), loaded: true }
         return { ...s, messages: past.messages, activity: past.activity, plan: past.plan ?? s.plan, loaded: true,
-                 subagentStart: past.began, currentActivity: null, cockpitLog: [], files: [], fileIx: {}, streamBuffer: '' }
+                 subagentStart: past.began, currentActivity: null, cockpitLog: [], files: [], fileIx: {}, streamFileIx: {},
+                 streamingWrites: [], subagentStreamingWrites: {}, subagentRecentWrites: {}, streamBuffer: '' }
       }),
 
     beginJoin: (id) => update(id, (s) => (s.joinBuffer ? s : { ...s, joinBuffer: [] })),

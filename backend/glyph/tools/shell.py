@@ -691,6 +691,49 @@ _GODOT_FENNARA_SHELL_MSG = {
 MAX_OUTPUT = 30_000
 
 
+_KILL_RE = re.compile(r"\b(?:kill|pkill|killall)\b|\bfuser\s+-[a-zA-Z]*k", re.IGNORECASE)
+_SERVER_RE = re.compile(
+    r"\b(?:http\.server|SimpleHTTPServer|uvicorn|gunicorn|flask|vite|next|nuxt|astro|"
+    r"webpack-dev-server|live-server|browser-sync|http-server|serve|caddy|nginx|php\s+-S|"
+    r"ruby\s+.*-run|nc\s+-[a-zA-Z]*l|socat|python3?\b|node\b)",
+    re.IGNORECASE,
+)
+
+
+def glyph_port_refusal(command: str, port: int | None = None) -> str | None:
+    """Refusal message when `command` would bind/serve on Glyph's own server port or kill
+    processes on it (which kills Glyph itself), or None when safe. Read-only probes like
+    `curl http://localhost:<port>` or `lsof -iTCP:<port>` without kill are allowed."""
+    if port is None:
+        from glyph import config as _cfg
+        port = int(getattr(_cfg, "SERVER_PORT", 8765) or 0)
+    cmd = command or ""
+    if not cmd.strip():
+        return None
+    if _KILL_RE.search(cmd) and re.search(r"\bglyph\.server\b", cmd, re.IGNORECASE):
+        return (f"Refused: this command targets Glyph's own server process (`glyph.server`). "
+                f"Never kill Glyph's server; pick a different port (e.g. 9090 or 8123) for your app.")
+    if not port or port <= 0:
+        return None
+    p = str(port)
+    has_port = bool(re.search(rf"(?<!\d){re.escape(p)}(?!\d)", cmd))
+    if not has_port:
+        return None
+    if _KILL_RE.search(cmd):
+        return (f"Refused: port {p} is Glyph's own server port — killing processes on port {p} "
+                f"shuts down Glyph itself. Leave port {p} untouched and use a different free port "
+                f"(e.g. 9090 or 8123) for your app.")
+    bind_pat = re.compile(
+        rf"(?:--port(?:=|\s+)|-p\s+|-l\s+|\bPORT\s*=\s*|http\.server\s+|"
+        rf"(?<!://)(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::\]):){re.escape(p)}(?!\d)",
+        re.IGNORECASE,
+    )
+    if _SERVER_RE.search(cmd) and bind_pat.search(cmd):
+        return (f"Refused: port {p} is reserved for Glyph's own server. Start your app on a "
+                f"different free port (e.g. 9090 or 8123) instead of {p}.")
+    return None
+
+
 class ShellArgs(BaseModel):
     command: str = Field(
         ...,
@@ -864,6 +907,10 @@ class ShellTool(Tool):
             return {"ok": False, "exit_code": None, "stdout": "",
                     "stderr": ("The command touches Glyph's own source code (the tool itself), not "
                                "the user's project. Work only in the session's project folder."),
+                    "truncated": False, "timed_out": False, "denied": True}
+        _port_err = glyph_port_refusal(args.command)
+        if _port_err:
+            return {"ok": False, "exit_code": None, "stdout": "", "stderr": _port_err,
                     "truncated": False, "timed_out": False, "denied": True}
         if (self.godot_fennara or self.godot_project) and not self.godot_fennara:
             from glyph.agent.engine_detect import opens_godot_app

@@ -22,8 +22,9 @@ export const SECTIONS: Section[] = [
   {
     id: 'servers', label: 'Servers & models', icon: 'window', servers: true,
     blurb: 'Where the models run, and which model does which job.',
-    keys: ['model', 'decomposition_model', 'verification_model', 'execution_model', 'utility_model',
-           'escalation_model', 'single_model', 'categories', 'model_routing'],
+    keys: ['model', 'decomposition_model', 'verification_model', 'execution_model',
+           'worker_reasoning_effort', 'role_reasoning_effort',
+           'utility_model', 'escalation_model', 'single_model', 'categories', 'model_routing'],
   },
   {
     id: 'agent', label: 'The agent', icon: 'activity',
@@ -34,7 +35,7 @@ export const SECTIONS: Section[] = [
   {
     id: 'tools', label: 'Tools', icon: 'code',
     blurb: 'What Glyph can reach beyond the files: the browser, search, images, video and more.',
-    keys: ['browser_vision', 'search_provider', 'brave_api_key', 'searxng_url', 'image_gen_enabled',
+    keys: ['browser_vision', 'stop_containers_on_quit', 'search_provider', 'brave_api_key', 'searxng_url', 'image_gen_enabled',
            'video_gen_enabled', 'godot_backend', 'godot_editor_autorestart', 'workspace'],
   },
   {

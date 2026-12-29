@@ -127,7 +127,7 @@ def _spawn_server_process() -> tuple[subprocess.Popen, Path]:
     return proc, log_path
 
 
-def _stop_process(proc: subprocess.Popen | None, *, timeout: float = 5.0) -> None:
+def _stop_process(proc: subprocess.Popen | None, *, timeout: float = 15.0) -> None:
     """Gracefully terminate a server subprocess we spawned."""
     if proc is None or proc.poll() is not None:
         return

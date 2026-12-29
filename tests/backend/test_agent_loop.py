@@ -1661,6 +1661,79 @@ async def test_circuit_breaker_fires_even_under_large_model():
     assert llm.calls <= 10  # the breaker bounds it even with more rope
 
 
+async def test_shell_polling_with_changing_output_does_not_trip_repeat_abort():
+    """Polling a long-running background job repeats the exact same read-only shell command
+    (`sleep 175; tail -1 job.log`). While stdout advances each poll, it is real progress and must
+    not be killed by REPEAT_ABORT."""
+    class _PollArgs(_BM):
+        command: str = ""
+
+    class _PollingShell(_Tool):
+        name = "shell"
+        description = "stub shell returning progressing log lines"
+        args_model = _PollArgs
+
+        def __init__(self, lines):
+            self.lines = list(lines)
+            self.runs = 0
+
+        async def run(self, args):
+            idx = min(self.runs, len(self.lines) - 1)
+            self.runs += 1
+            return {"ok": True, "exit_code": 0, "stdout": self.lines[idx], "stderr": ""}
+
+    poll_cmd = json.dumps({"command": "sleep 1; tail -1 /tmp/render.log"})
+    tool = _PollingShell([f"progress {p}%\n" for p in range(10, 90, 10)])
+    reg = ToolRegistry([tool])
+    turns = [AssistantTurn(content="", tool_calls=[ToolCall(f"c{i}", "shell", poll_cmd)]) for i in range(8)]
+    turns.append(AssistantTurn(content="Render finished.", tool_calls=[]))
+    out, emit = _collector()
+    await run_agent("wait for render", ScriptedLLM(turns), reg, emit, max_steps=30, large_model=True)
+
+    assert tool.runs == 8
+    final = [e for e in out if e.type == "assistant_message_complete"][-1]
+    assert final.content == "Render finished."
+
+
+async def test_shell_polling_still_aborts_when_output_stalls():
+    """Once a polled shell command stops producing new output, REPEAT_ABORT must still stop it."""
+    class _PollArgs(_BM):
+        command: str = ""
+
+    class _StallingShell(_Tool):
+        name = "shell"
+        description = "stub shell that advances twice then stalls"
+        args_model = _PollArgs
+
+        def __init__(self):
+            self.runs = 0
+
+        async def run(self, args):
+            self.runs += 1
+            line = "progress 10%\n" if self.runs == 1 else "progress 20%\n"
+            return {"ok": True, "exit_code": 0, "stdout": line, "stderr": ""}
+
+    poll_cmd = json.dumps({"command": "sleep 1; tail -1 /tmp/render.log"})
+    tool = _StallingShell()
+    reg = ToolRegistry([tool])
+
+    class _PollForever:
+        def __init__(self):
+            self.calls = 0
+
+        async def complete(self, messages, tools, on_token=None, on_reasoning=None, should_stop=None):
+            self.calls += 1
+            return AssistantTurn(content="", tool_calls=[ToolCall(f"c{self.calls}", "shell", poll_cmd)])
+
+    llm = _PollForever()
+    out, emit = _collector()
+    await run_agent("wait for render", llm, reg, emit, max_steps=30, large_model=True)
+
+    assert _types(out)[-1] == "run_finished"
+    assert any(e.type == "assistant_message_complete" and "loop" in (e.content or "") for e in out)
+    assert llm.calls <= 10
+
+
 async def test_strict_final_envelope_is_unwrapped():
     # In strict tool-grammar mode a final answer arrives as {"final": "..."}. The user must
     # see the inner text, never the JSON envelope.

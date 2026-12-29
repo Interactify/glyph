@@ -5,6 +5,8 @@ import { Button, Card, INPUT, Pill } from '../ui'
 import { Icon } from '../Icon'
 import { RouterNodesPanel } from '../RouterNodesPanel'
 import { serverRows, splitRef } from '../../lib/modelServers'
+import { effortLevelsFor } from '../../lib/effort'
+import { effortsForModel, useChatModels } from '../../lib/sessionModel'
 import { Field, KeyInput, ModelPicker, OtherServerPicker, ParallelField, ProviderSelect, type PickerGroup } from './parts'
 import { SectionSave } from './SectionSave'
 import { sectionById } from './sections'
@@ -31,6 +33,8 @@ export function ServersSection() {
   } = useSettings()
 
   const routerByServer = useRouterStatus((s) => s.byServer)
+  const chatListing = useChatModels((s) => s.listing)
+  useEffect(() => { void useChatModels.getState().load() }, [])
 
   // Only the list the CURRENT provider gave. A list from before the base URL or key changed is not
   // offered at all — picking from it is how a save ends in "not available on this provider".
@@ -280,14 +284,31 @@ export function ServersSection() {
         <div className="space-y-3">
           {(
             [
-              { role: 'Decomposition', desc: 'Breaks large tasks into subtasks',          badge: '🐢 Large',  field: 'decomposition_model', inherit: true  },
-              { role: 'Verification',  desc: 'Checks results before reporting done',      badge: '🟡 Medium', field: 'verification_model',  inherit: true  },
-              { role: 'Execution',     desc: 'Runs delegated leaf subtasks',              badge: '🐇 Small',  field: 'execution_model',     inherit: true  },
-              { role: 'Utility',       desc: 'Reflection, compression, title generation', badge: '🌱 Mini',   field: 'utility_model',       inherit: false },
-              { role: 'Escalation',    desc: 'Handles stuck or ambiguous situations',     badge: '🐢 Large',  field: 'escalation_model',    inherit: true  },
+              { role: 'Decomposition', roleKey: 'decomposition', desc: 'Breaks large tasks into subtasks',          badge: '🐢 Large',  field: 'decomposition_model', inherit: true  },
+              { role: 'Verification',  roleKey: 'verification',  desc: 'Checks results before reporting done',      badge: '🟡 Medium', field: 'verification_model',  inherit: true  },
+              { role: 'Execution',     roleKey: 'execution',     desc: 'Runs delegated leaf subtasks',              badge: '🐇 Small',  field: 'execution_model',     inherit: true  },
+              { role: 'Utility',       roleKey: 'utility',       desc: 'Reflection, compression, title generation', badge: '🌱 Mini',   field: 'utility_model',       inherit: false },
+              { role: 'Escalation',    roleKey: 'escalation',    desc: 'Handles stuck or ambiguous situations',     badge: '🐢 Large',  field: 'escalation_model',    inherit: true  },
             ] as const
-          ).map(({ role, desc, badge, field, inherit }) => {
+          ).map(({ role, roleKey, desc, badge, field, inherit }) => {
             const currentVal = (settings[field] ?? '') as string
+            const roleEfforts = settings.role_reasoning_effort ?? {}
+            const effortVal =
+              roleEfforts[roleKey] ??
+              (roleKey === 'execution' ? (settings.worker_reasoning_effort ?? '') : '')
+            const roleEffortOptions = effortLevelsFor(
+              effortsForModel(chatListing, currentVal || settings.model),
+              effortVal,
+            )
+            const setRoleEffort = (val: string) => {
+              const next = { ...roleEfforts }
+              if (val) next[roleKey] = val
+              else delete next[roleKey]
+              setField('role_reasoning_effort', next)
+              if (roleKey === 'execution') {
+                setField('worker_reasoning_effort', val)
+              }
+            }
             return (
               <div key={field} data-role-field={field} className="border border-[var(--border)] bg-[var(--panel)] px-3 py-2 space-y-1.5">
                 <div className="flex items-center gap-2 flex-wrap">
@@ -321,6 +342,23 @@ export function ServersSection() {
                     {mainPlain} and {execPlain} cannot be loaded simultaneously on this cluster — calls will swap between them.
                   </p>
                 )}
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <label htmlFor={`role-reasoning-${roleKey}`} className="text-[11px] text-[var(--muted)]">
+                    Reasoning
+                  </label>
+                  <select
+                    id={`role-reasoning-${roleKey}`}
+                    data-testid={`role-reasoning-${roleKey}`}
+                    value={effortVal}
+                    onChange={(e) => setRoleEffort(e.target.value)}
+                    className={`${INPUT} px-2 py-1 text-xs`}
+                  >
+                    <option value="">{roleKey === 'utility' ? '(default: off)' : '(inherit orchestrator)'}</option>
+                    {roleEffortOptions.map((l) => (
+                      <option key={l} value={l}>{l}</option>
+                    ))}
+                  </select>
+                </div>
               </div>
             )
           })}

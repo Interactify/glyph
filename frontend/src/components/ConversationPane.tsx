@@ -39,7 +39,9 @@ import { watchThread } from '../lib/threadPoll'
 import { renderProbe } from '../lib/renderProbe'
 import { foldWork, rowCount, type DisplayItem } from '../lib/workFold'
 import { BurstLine, WorkLine } from './WorkLines'
-import { RunningNow, playbookWords, thoughtTail } from './RunningNow'
+import { RunningNow, playbookWords, subLabel, thoughtTail } from './RunningNow'
+import { LiveFileWriteCard } from './FileWriteView'
+import type { ParsedFileWrite } from '../lib/streamFileWrite'
 
 export { fmtDuration } from '../lib/time'
 
@@ -75,10 +77,12 @@ export const ConversationPane = memo(function ConversationPane({
 }) {
   // The fields shown, compared shallowly — not the slice, which changes on every token a sub-agent
   // streams, every context reading and every cockpit line, none of which is on this screen.
-  const { messages, draft, reasoningDraft, running, model } = useSessionState(useShallow((s) => {
+  const { messages, draft, reasoningDraft, streamingWrites, subagentStreamingWrites, subagentRecentWrites, running, model } = useSessionState(useShallow((s) => {
     const x = (sessionId ? s.slices[sessionId] : undefined) ?? EMPTY_SLICE
-    return { messages: x.messages, draft: x.draft, reasoningDraft: x.reasoningDraft, running: x.running,
-             model: x.model }
+    return { messages: x.messages, draft: x.draft, reasoningDraft: x.reasoningDraft,
+             streamingWrites: x.streamingWrites, subagentStreamingWrites: x.subagentStreamingWrites,
+             subagentRecentWrites: x.subagentRecentWrites,
+             running: x.running, model: x.model }
   }))
   const scrollerRef = useRef<HTMLDivElement>(null)
   const pendingBottom = useRef(true)  // force a jump-to-bottom on session open (vs. follow-only-if-near after)
@@ -108,7 +112,7 @@ export const ConversationPane = memo(function ConversationPane({
     return items.slice(win.start).map((it) => (
       <div key={it.key} data-row=""
            className={it.kind !== 'message' || it.m.role === 'tool' || it.m.role === 'subagent' ? 'g-cv-line' : 'g-cv-block'}>
-        {it.kind === 'burst' ? <BurstLine b={it} renderRow={row} />
+        {it.kind === 'burst' ? <BurstLine b={it} renderRow={row} keepFileWrites />
           : it.kind === 'work' ? <WorkLine w={it} renderRow={row} />
           : row(it.m)}
       </div>
@@ -176,6 +180,42 @@ export const ConversationPane = memo(function ConversationPane({
     pin.release()
   }, [sessionId, pin])
 
+  const liveMainWrites = useMemo(
+    () => streamingWrites.filter((d): d is typeof d & { parsed: ParsedFileWrite } => d.parsed !== null),
+    [streamingWrites],
+  )
+  // Active sub-agent file writes shown in the live frontier when that sub-agent's drawer isn't
+  // already open, so you can watch files being written even when work is delegated.
+  const liveSubagentWrites = useMemo(() => {
+    if (!subagentStreamingWrites) return []
+    const out: { did: string; label: string; key: string; file: ParsedFileWrite }[] = []
+    for (const [did, drafts] of Object.entries(subagentStreamingWrites)) {
+      if (!drafts?.length || did === openThread) continue
+      const row = messages.find((m) => m.role === 'subagent' && m.refId === did)
+      const label = row ? subLabel(row) : 'Sub-agent'
+      for (const d of drafts) {
+        if (d.parsed) out.push({ did, label, key: `${did}:${d.index}`, file: d.parsed })
+      }
+    }
+    return out
+  }, [subagentStreamingWrites, openThread, messages])
+
+  // Recently written files from running sub-agents (whose drawer isn't open): shown as compact
+  // 1-line expandable receipts right above the live streaming cards so a finished file smoothly
+  // settles instead of disappearing without a trace.
+  const recentSubagentWrites = useMemo(() => {
+    if (!subagentRecentWrites) return []
+    const out: { did: string; label: string; row: import('../store/sessionState').ActivityRow }[] = []
+    for (const [did, rows] of Object.entries(subagentRecentWrites)) {
+      if (!rows?.length || did === openThread) continue
+      const subRow = messages.find((m) => m.role === 'subagent' && m.refId === did)
+      if (subRow && subRow.status !== 'running' && subRow.status !== 'landing') continue
+      const label = subRow ? subLabel(subRow) : 'Sub-agent'
+      for (const r of rows) out.push({ did, label, row: r })
+    }
+    return out
+  }, [subagentRecentWrites, openThread, messages])
+
   useEffect(() => {
     const el = scrollerRef.current
     if (!el) return
@@ -193,7 +233,7 @@ export const ConversationPane = memo(function ConversationPane({
     // Instant, not 'smooth' — smooth queues an animation per token, which piles up.
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120
     if (nearBottom) bottomRef.current?.scrollIntoView({ behavior: 'auto' })
-  }, [messages, draft, reasoningDraft, sessionId])
+  }, [messages, draft, reasoningDraft, liveMainWrites, liveSubagentWrites, recentSubagentWrites, sessionId])
 
 
   return (
@@ -265,6 +305,45 @@ export const ConversationPane = memo(function ConversationPane({
             "thinking…" line at the end of a list you may have scrolled away from. */}
         {reasoningDraft && <ReasoningPanel text={reasoningDraft} live />}
         {draft && <ThinkingBubble text={draft} />}
+        {liveMainWrites.map((d) => (
+          <LiveFileWriteCard key={`main-${d.index}-${d.id}`} file={d.parsed} />
+        ))}
+        {recentSubagentWrites.length > 0 && (
+          <div data-subagent-write-receipts="" className="max-w-[760px] min-w-0 space-y-1">
+            {recentSubagentWrites.map((w) => (
+              <div key={`sub-r-${w.did}-${w.row.id}`} className="flex items-start gap-1.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => toggleThread(w.did)}
+                  title={`Sub-agent: ${w.label} — click to open thread`}
+                  className="mt-1 shrink-0 text-[11px] text-[var(--purple)] hover:brightness-125"
+                  aria-label={`Open sub-agent ${w.label}`}
+                >
+                  ◆
+                </button>
+                <div className="min-w-0 flex-1">
+                  <ToolActionRow
+                    action={{
+                      id: w.row.id, tool: w.row.tool, args: w.row.args, result: w.row.result,
+                      status: w.row.status, summary: w.row.summary, ms: w.row.ms, at: w.row.at,
+                      hasShot: w.row.hasShot, hasVideo: w.row.hasVideo,
+                    }}
+                    sessionId={sessionId ?? undefined}
+                    className="min-w-0 text-xs text-[var(--muted)] break-words"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        {liveSubagentWrites.map((w) => (
+          <LiveFileWriteCard
+            key={`sub-${w.key}`}
+            file={w.file}
+            subagentLabel={w.label}
+            onOpenSubagent={() => toggleThread(w.did)}
+          />
+        ))}
         <div ref={bottomRef} />
         </div>
       </div>
@@ -465,12 +544,13 @@ function ConversationHero({ onPick }: { onPick: (text: string) => void }) {
 }
 
 
-function ReasoningPanel({ text, live }: { text: string; live?: boolean }) {
-  // A finished turn opens EXPANDED. The thinking is the thing you came to read, and collapsing it
-  // the instant the run ended meant a three-second reply left nothing behind but a faint one-line
-  // header most people never realised was a button. Long chains stay bounded by the max-height
-  // below, so an expensive `high` run scrolls inside its own box instead of burying the answer.
-  const [expanded, setExpanded] = useState(!live)
+function ReasoningPanel({ text, live, defaultExpanded }: {
+  text: string; live?: boolean; defaultExpanded?: boolean
+}) {
+  // A finished answer's reasoning opens EXPANDED by default (`defaultExpanded ?? !live`).
+  // Intermediate turn reasoning flushed before a tool call stays compact (collapsed) in
+  // chronological order so every turn's thinking remains reachable without drowning the steps.
+  const [expanded, setExpanded] = useState(defaultExpanded ?? !live)
   const lines = text.split('\n')
   // While streaming: a short rolling window (last 3 lines) so the thread doesn't jump around.
   const body = expanded ? text : live ? lines.slice(-3).join('\n') : ''
@@ -672,6 +752,11 @@ function SubagentRow({ m, sessionId }: { m: Message; sessionId?: string }) {
                   <span className="g-blink inline-block ml-1.5 w-1.5 h-1.5 align-middle bg-[var(--accent)]" />
                 )}
               </>
+            ) : current.kind === 'writing' ? (
+              <>
+                <span style={{ color: 'var(--accent-2)' }}>{current.text}</span>
+                <span className="g-blink inline-block ml-1.5 w-1.5 h-1.5 align-middle bg-[var(--accent)]" />
+              </>
             ) : (
               <span className="glyph-shimmer">thinking · {thoughtTail(current.text)}</span>
             )}
@@ -711,6 +796,12 @@ export function SubagentThread({ m, sessionId, className = '' }: { m: Message; s
     (sessionId && m.refId ? st.slices[sessionId]?.subagentDraft?.[m.refId] : undefined))
   const liveReasoning = useSessionState((st) =>
     (sessionId && m.refId ? st.slices[sessionId]?.subagentReasoning?.[m.refId] : undefined))
+  const liveWritesRaw = useSessionState((st) =>
+    (sessionId && m.refId ? st.slices[sessionId]?.subagentStreamingWrites?.[m.refId] : undefined))
+  const liveWrites = useMemo(
+    () => (liveWritesRaw || []).filter((d): d is typeof d & { parsed: ParsedFileWrite } => d.parsed !== null),
+    [liveWritesRaw],
+  )
   const running = m.status === 'running'
   const events = useMemo(() => {
     // What the server has written, and after it what this tab saw live that is not written yet —
@@ -767,7 +858,12 @@ export function SubagentThread({ m, sessionId, className = '' }: { m: Message; s
       <SpokeLine delegationId={m.refId} running={running} sessionId={sessionId} />
       {liveReasoning && <ReasoningPanel text={liveReasoning} live />}
       {liveDraft && <ThinkingBubble text={liveDraft} />}
-      {running && !liveDraft && !liveReasoning && <TypingIndicator />}
+      {liveWrites.map((d) => (
+        <div key={`sw-${d.index}-${d.id}`} className="my-1.5">
+          <LiveFileWriteCard file={d.parsed} />
+        </div>
+      ))}
+      {running && !liveDraft && !liveReasoning && liveWrites.length === 0 && <TypingIndicator />}
     </div>
   )
 }
@@ -999,11 +1095,16 @@ export const Bubble = memo(function Bubble({
   }
 
   if (m.role === 'thought') {
-    // Narration between steps: said quietly, in the reading face, without a header of its own — it
-    // folds away into the work line once the answer lands (lib/workFold).
+    // Narration and per-turn reasoning between steps: kept chronologically right above the step
+    // they led to, and folded away into the work line once the answer lands (lib/workFold).
     return (
-      <div data-thought="" className="prose-face max-w-[70ch] pl-2.5 border-l border-[var(--border-soft)] text-[13px] text-[var(--muted)]">
-        <Markdown>{m.content}</Markdown>
+      <div data-thought="" className="space-y-1">
+        {m.reasoning && <ReasoningPanel text={m.reasoning} defaultExpanded={false} />}
+        {m.content && (
+          <div className="prose-face max-w-[70ch] pl-2.5 border-l border-[var(--border-soft)] text-[13px] text-[var(--muted)]">
+            <Markdown>{m.content}</Markdown>
+          </div>
+        )}
       </div>
     )
   }

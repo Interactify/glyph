@@ -113,7 +113,8 @@ def research_round(llm, n: int, window: int) -> tuple[int, int]:
     researcher keeping the window (model_servers.concurrent_budget). A client with no known
     server → one at a time."""
     from glyph.model_servers import concurrent_budget
-    return concurrent_budget(getattr(llm, "server", None), n, window)
+    return concurrent_budget(getattr(llm, "server", None), n, window,
+                             model=getattr(llm, "model", "") or "")
 
 
 def _measure(emit: Callable, limit: int, *texts: str, label: str = "") -> int:
@@ -410,7 +411,8 @@ async def deep_research(brief: str, depth: str = "grundig", *, llm, registry_fac
             # subq already includes the context_block prefix (prepended at the call site below).
             # While it runs it holds a sequence on the researcher's server: other runs count it.
             from glyph.model_servers import SERVER_LOAD
-            with SERVER_LOAD.branch(getattr(llm, "server", None)):
+            with SERVER_LOAD.branch(getattr(llm, "server", None),
+                                    model=getattr(llm, "model", "") or ""):
                 transcript = await run_agent(
                   subq + "\n\n"
                   "Follow this protocol EXACTLY:\n"

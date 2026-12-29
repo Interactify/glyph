@@ -26,7 +26,7 @@ type SessionsState = {
   startRename: (sessionId: string) => void
   endRename: () => void
   /** Write the session's own switches into its record — after the server took them. */
-  setFlags: (sessionId: string, flags: Partial<Pick<Session, 'auto_approve' | 'plan_mode' | 'model' | 'worker_model'>>) => void
+  setFlags: (sessionId: string, flags: Partial<Pick<Session, 'auto_approve' | 'plan_mode' | 'model' | 'worker_model' | 'worker_reasoning_effort'>>) => void
 }
 
 /** The project the latest `load` was asked for: an older load that lands after it is dropped. */
@@ -135,6 +135,11 @@ export function useSessionModel(sessionId: string | null): string {
 /** The worker/sub-agent model a session runs on ('' = follows Settings, 'same' = matches main). */
 export function useSessionWorkerModel(sessionId: string | null): string {
   return useSessions((s) => s.sessions.find((x) => x.id === sessionId)?.worker_model ?? '')
+}
+
+/** Optional thinking depth override for delegated workers in this session ('' = inherit Settings/orchestrator). */
+export function useSessionWorkerEffort(sessionId: string | null): string {
+  return useSessions((s) => s.sessions.find((x) => x.id === sessionId)?.worker_reasoning_effort ?? '')
 }
 
 /**

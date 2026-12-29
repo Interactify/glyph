@@ -18,6 +18,11 @@ IMAGE_STAND_IN = "[image omitted]"
 
 
 def _without_images(m: dict) -> dict:
+    # Strip images AND completed-turn `reasoning_content`: per DeepSeek's Thinking Mode spec,
+    # interleaved reasoning belongs to the active tool-call turn and is cleared once a new user
+    # turn starts so prior turns stay lean and match the chat template's expectations.
+    if "reasoning_content" in m:
+        m = {k: v for k, v in m.items() if k != "reasoning_content"}
     c = m.get("content")
     if not isinstance(c, list):
         return m

@@ -24,6 +24,18 @@ export function ToolsSection() {
           />
           Browser vision: show a page screenshot to the model (requires a vision model)
         </label>
+        <label className="flex items-center gap-2 text-sm min-h-[44px] md:min-h-0">
+          <input
+            type="checkbox"
+            className="w-5 h-5 md:w-4 md:h-4 shrink-0"
+            checked={!!settings.stop_containers_on_quit}
+            onChange={(e) => setField('stop_containers_on_quit', e.target.checked)}
+          />
+          <span>
+            <span className="font-medium">Stop browser containers on quit</span>
+            <span className="block text-xs text-[var(--faint)]">Stop Glyph's own Docker browser containers when closing Glyph (off = keep them warm for faster startup; you can always stop them in Processes).</span>
+          </span>
+        </label>
       </section>
 
       <section className="space-y-3 pt-6" aria-labelledby="settings-search">

@@ -2077,7 +2077,8 @@ class Engine:
                       if models is not None and models.execution else self.llm_factory(main_model))
             server = getattr(client, "server", None)
             if isinstance(server, _model_servers.ModelServer):
-                return max(1, _model_servers.configured_parallel(server))
+                return max(1, _model_servers.configured_parallel(
+                    server, getattr(client, "model", "") or ""))
         except Exception:   # noqa: BLE001
             pass
         return _model_servers.main_parallel(getattr(self, "_llm_settings", None) or {})
@@ -3294,7 +3295,7 @@ class Engine:
             if candidate is not None:
                 extract_llm = candidate
         if extract_llm is not llm:
-            _set_effort(extract_llm, "off")
+            _set_effort(extract_llm, self._role_effort("utility", "off"))
         res = await extract_requirements(extract_llm, msgs, brief=(sess or {}).get("brief") or "",
                                          nodes=nodes)
         if res.candidates:
@@ -4234,11 +4235,52 @@ class Engine:
         await self._load_global_tokens()
 
         llm = self._llm_for(main_model, _models)
-        # Where this run's orchestrator holds its sequence: other runs' branches share that pool.
-        _model_servers.SERVER_LOAD.place(getattr(llm, "server", None))
-        # The delegation plugin's evidence is this run's own server: known only now. Everything that
-        # reads `_facts` for it — the after_run_directives words, `_run_evidence` — comes later.
-        _facts = replace(_facts, spare_slots=_model_servers.spare_slots(getattr(llm, "server", None)))
+        _main_srv = getattr(llm, "server", None)
+        _main_model_id = getattr(llm, "model", "") or ""
+        _exec_probe = self._llm_for(_models.execution, _models) if _models.execution else llm
+        _exec_srv = getattr(_exec_probe, "server", None)
+        _exec_model_id = getattr(_exec_probe, "model", "") or ""
+        # Warm Slipstream /router/status AND /v1/models (which caches advertised `reasoning_efforts`
+        # and `vision` capabilities) on real HTTP servers before placing load / sizing slots /
+        # resolving efforts, so a cold run right after a Glyph restart never falls back to shared
+        # server slots or unadvertised effort guesses.
+        if getattr(llm, "_client", None) is not None:
+            try:
+                from glyph import router_control as _rc
+                _warm_servers = []
+                for _s in (_main_srv, _exec_srv):
+                    if (isinstance(_s, _model_servers.ModelServer)
+                            and _s.base_url
+                            and not any(w.id == _s.id and w.base_url == _s.base_url for w in _warm_servers)):
+                        _warm_servers.append(_s)
+                if _warm_servers:
+                    await asyncio.gather(
+                        _model_servers.list_chat_models(_warm_servers, timeout=2.0),
+                        *(_rc.fetch_router_status(_s, timeout=2.0) for _s in _warm_servers),
+                        return_exceptions=True,
+                    )
+            except Exception:                                    # noqa: BLE001
+                pass
+        # Where this run's orchestrator holds its sequence: other runs' branches share that pool
+        # unless running a coexisting model on a disjoint Slipstream node.
+        _model_servers.SERVER_LOAD.place(_main_srv, model=_main_model_id)
+        # Proactively warm a stopped coexisting worker model on a disjoint Slipstream node in the
+        # background so the first delegated wave does not pay a ~20s cold-start penalty.
+        if (_exec_srv is not None and _exec_model_id
+                and _exec_model_id.lower() != _main_model_id.lower()
+                and _model_servers._server_key(_exec_srv) == _model_servers._server_key(_main_srv)):
+            try:
+                from glyph import router_control as _rc
+                _rc.maybe_prewarm_model(_exec_srv, _exec_model_id, avoid_model=_main_model_id)
+            except Exception:                                    # noqa: BLE001
+                pass
+        # The delegation plugin's evidence is the sub-agent's own server/model: known only now.
+        # Everything that reads `_facts` for it — after_run_directives, `_run_evidence` — comes later.
+        try:
+            _spare = _model_servers.spare_slots(_exec_srv, model=_exec_model_id)
+        except TypeError:
+            _spare = _model_servers.spare_slots(_exec_srv)
+        _facts = replace(_facts, spare_slots=_spare)
         # The engine owns task-vs-project; the client resolves that against role and global.
         # Kept in a local because EVERY client built later in this run needs the same answer —
         # prompt-based model routing and the execution / verification / decomposition sub-agents all
@@ -4246,6 +4288,12 @@ class Engine:
         # on all of those paths.
         run_effort = resolve_effort(item.reasoning_effort,
                                     (project or {}).get("reasoning_effort", "")) or ""
+        # Workers (delegated execution / plan leaves) can optionally use a separate thinking depth
+        # — e.g. high on the orchestrator, low on the worker — falling back to `run_effort`.
+        worker_effort = self._role_effort(
+            "execution", run_effort,
+            session_override=(session or {}).get("worker_reasoning_effort", ""),
+        )
         _set_effort(llm, run_effort)
         # "Do not think" no longer arrives as think=False. The composer expresses it as effort
         # `off` and leaves the legacy `think` flag at its default True (nothing in the frontend, the
@@ -4254,6 +4302,7 @@ class Engine:
         # the resolved answer: what goes on the wire is what the fallback must mirror.
         run_think = item.think and _effective_effort(llm) != "off"
         utility_llm = self.llm_factory(util_model) if util_model else llm
+        self._apply_cold_start_node_hint(utility_llm, llm)
 
         # This run's mark: every shell it (and its sub-agents) runs carries it in the environment,
         # so at its end the programs it left running can be found however far they detached.
@@ -4506,6 +4555,9 @@ class Engine:
                 names.append("plan")
                 if _living_plan.approved:
                     names.append("delegate")
+                    from glyph.agent.living_plan_prompt import plan_needs_browser
+                    if plan_needs_browser(_living_plan):
+                        names += ["browser", "vision"]
             return names
 
         def _verifier_evidence(reg) -> list[str]:
@@ -5017,7 +5069,7 @@ class Engine:
             c = self.llm_factory(util_model or main_model) if callable(self.llm_factory) else None
             if c is None or c is llm:
                 return c
-            _set_effort(c, "off")
+            _set_effort(c, self._role_effort("utility", "off"))
             return c
 
         async def _asker_unless_unattended(question: str, options=None) -> str:
@@ -5121,7 +5173,8 @@ class Engine:
 
                 py.approver = py_approver
 
-        def _wire_sub_shell(reg, cwd=None, roots=None, scope=None):
+        def _wire_sub_shell(reg, cwd=None, roots=None, scope=None, *,
+                            hard_write_boundary: bool = False):
             # Give a sub-agent's shell the same run-scoped wiring as the main shell — the sudo
             # password_provider AND the safe working dir, so a sub-agent never falls back to the
             # backend's own cwd (the Glyph repo) and pollutes/edits Glyph itself.
@@ -5160,6 +5213,7 @@ class Engine:
                 fl.cpp_allowed = _cpp
                 fl.godot_fennara = _godot_fennara
                 fl.approver = files_approver
+                fl.hard_write_boundary = bool(hard_write_boundary)
                 # Component scope is owned HERE and nowhere else — _wire_sub_shell runs for every
                 # sub-registry (delegate, plan leaf, verifier, improve), so this is the single choke
                 # point. Always ASSIGN, including None: a scope left over from a plan leaf leaking
@@ -5511,7 +5565,8 @@ class Engine:
                 _wire_recall(sub_registry)
                 # cwd + sudo password_provider + process_manager + env — a branch's all in its worktree
                 if wt is not None:
-                    _wire_sub_shell(sub_registry, sub_cwd, sub_roots, scope=None)
+                    _wire_sub_shell(sub_registry, sub_cwd, sub_roots, scope=None,
+                                    hard_write_boundary=True)
                 else:
                     _wire_sub_shell(sub_registry, scope=None)
                 _wire_sub_interaction(sub_registry)  # clarify/escalate reach the user from sub-agents too
@@ -5576,9 +5631,9 @@ class Engine:
             # while the orchestrator keeps its (planning) model; empty = the same llm as now.
             sub_llm = self._llm_for(_models.execution, _models) if _models.execution else llm
             self._apply_cold_start_node_hint(sub_llm, llm)
-            # Same run, same project — a delegated sub-agent thinks as hard as its parent
-            # was told to. Its client is freshly built, so the setting has to be re-applied.
-            _set_effort(sub_llm, run_effort)
+            # Delegated execution worker: honours worker_reasoning_effort (session > global) or
+            # inherits the parent run's effort. Client is freshly built, so re-apply every time.
+            _set_effort(sub_llm, worker_effort)
             _wire_mcp(sub_registry, sub_emit)
             if is_read_only_playbook(playbook):
                 lock_read_only(sub_registry)
@@ -5599,8 +5654,9 @@ class Engine:
                 _sub_window, _sub_key = await self._window_for_client(sub_llm, main_model, limit)
                 _sub_server = getattr(sub_llm, "server", None)
                 _answered = self._on_model_answered
-                # While it runs it holds a sequence on its server: other runs' slot counts see it.
-                with _model_servers.SERVER_LOAD.branch(_sub_server):
+                # While it runs it holds a sequence on its server/model: other runs' slot counts see it.
+                with _model_servers.SERVER_LOAD.branch(_sub_server,
+                                                       model=getattr(sub_llm, "model", "") or ""):
                     await run_agent(subtask, sub_llm, sub_registry, sub_emit,
                                     manifest=sub_manifest, max_steps=sub_cap,
                                     context_limit=_sub_window, model=_sub_key,
@@ -5779,7 +5835,13 @@ class Engine:
                     bstate["keep"] = True
                     bstate["line"] = (f"Did not land — {_worktrees.describe_not_landed(out)}; "
                                       f"the work is on branch {wt.branch}")
-                    await _raise_conflict_card(did, subtask, wt, out, bstate["line"])
+                    if getattr(out, "kind", "") == "interrupted":
+                        # Half-applied fast-forward on disk: surface to the user immediately.
+                        await _raise_conflict_card(did, subtask, wt, out, bstate["line"])
+                    else:
+                        # Defer user-facing conflict cards until run end so the orchestrator can
+                        # merge/resolve its own sub-agent branches without spamming the user mid-run.
+                        _deferred_conflicts.append((did, subtask, wt, out, bstate["line"]))
                 else:
                     bstate["keep"] = False
                     bstate["line"] = "No changes"
@@ -5788,6 +5850,51 @@ class Engine:
             line = await _shielded(_land())
             slot.done()                         # landed (or not): the next may go now
             return line
+
+        _deferred_conflicts: list[tuple] = []
+
+        async def _settle_deferred_conflicts() -> None:
+            """At run end, clean up any sub-agent branches the orchestrator already merged, retry
+            branches that were merely blocked by a dirty/busy checkout mid-run, and only raise a
+            user-facing BranchConflict card for work that genuinely remains unmerged."""
+            if not _deferred_conflicts:
+                return
+            pending = list(_deferred_conflicts)
+            _deferred_conflicts.clear()
+            stopped = item.session_id in self._stop_sessions
+            for did, subtask, wt, out, line in pending:
+                try:
+                    state = await _worktrees.settle_branch(wt.repo, wt.branch, wt.base)
+                except Exception:                              # noqa: BLE001
+                    state = "unmerged"
+                if state in ("gone", "merged"):
+                    continue
+                # If the worker only failed to land because the checkout was dirty/busy mid-run,
+                # try landing it cleanly now that the run has settled.
+                if (not stopped
+                        and isinstance(out, _worktrees.Blocked)
+                        and out.kind in ("dirty", "busy", "moved")):
+                    try:
+                        retry = await _worktrees.land_branch(
+                            wt.repo, wt.branch, wt.base, _landing_lock(wt.repo),
+                            Path(_cfg.GLYPH_HOME),
+                            meta={"session_id": item.session_id, "delegation_id": did,
+                                  "task": _branch_subject(subtask), "base": wt.base})
+                    except Exception:                          # noqa: BLE001
+                        retry = None
+                    if isinstance(retry, _worktrees.Landed):
+                        try:
+                            await _worktrees.delete_branch(wt.repo, wt.branch)
+                        except Exception:                      # noqa: BLE001
+                            pass
+                        self._note_landed(item.session_id, retry)
+                        emit(ev.Notice(message=f"Landed sub-agent work: {_worktrees.describe_landed(retry)}"))
+                        continue
+                    if isinstance(retry, (_worktrees.Conflict, _worktrees.Blocked)):
+                        out = retry
+                        line = (f"Did not land — {_worktrees.describe_not_landed(out)}; "
+                                f"the work is on branch {wt.branch}")
+                await _raise_conflict_card(did, subtask, wt, out, line)
 
         async def _raise_conflict_card(did: str, subtask: str, wt, out, line: str) -> None:
             """The question to the person: what to do with a branch that did not land. Not awaited —
@@ -5950,7 +6057,7 @@ class Engine:
             if wt is not None:
                 # a branch: its shell, files, code_search and approvals all in its worktree(s)
                 _wire_sub_shell(sub_registry, leaf_cwd, [t.path for t in _trees(wt)],
-                                scope=component_scope)
+                                scope=component_scope, hard_write_boundary=True)
             else:
                 _wire_sub_shell(sub_registry, scope=component_scope)
             _wire_sub_interaction(sub_registry)
@@ -6024,9 +6131,14 @@ class Engine:
             _eff_model = model or _models.execution
             sub_llm = self._llm_for(_eff_model, _models) if _eff_model else llm
             self._apply_cold_start_node_hint(sub_llm, llm)
-            # Same run, same project — a delegated sub-agent thinks as hard as its parent
-            # was told to. Its client is freshly built, so the setting has to be re-applied.
-            _set_effort(sub_llm, run_effort)
+            # Delegated plan leaf: escalation uses `escalation` effort (never inherits worker's
+            # `low`); normal leaves use `worker_effort`. Client is freshly built, so re-apply.
+            _leaf_effort = (
+                self._role_effort("escalation", run_effort)
+                if (model and model == _models.escalation and model != _models.execution)
+                else worker_effort
+            )
+            _set_effort(sub_llm, _leaf_effort)
             _wire_mcp(sub_registry, sub_emit)
             try:
                 # An execution model on another server runs with its own window, not the main model's.
@@ -6035,7 +6147,8 @@ class Engine:
                 # Every leaf, one at a time or one of a wave: while it runs, a sequence on its server
                 # that slot counts see — other runs', and this run's own reply beside its work
                 # (`reply_slots`), which must not take the slot a sequential leaf is using.
-                _load = _model_servers.SERVER_LOAD.branch(getattr(sub_llm, "server", None))
+                _load = _model_servers.SERVER_LOAD.branch(getattr(sub_llm, "server", None),
+                                                          model=getattr(sub_llm, "model", "") or "")
                 with _load:
                     await run_agent(subtask, sub_llm, sub_registry, sub_emit, changes=_wrote,
                                     manifest=sub_manifest, max_steps=sub_cap, context_limit=_sub_window,
@@ -7977,7 +8090,8 @@ class Engine:
                         if not _box:
                             return 0
                         _srv = getattr(_coord_llm, "server", None)
-                        return _box.version if _model_servers.reply_slots(_srv) > 0 else 0
+                        _cm = getattr(_coord_llm, "model", "") or ""
+                        return _box.version if _model_servers.reply_slots(_srv, model=_cm) > 0 else 0
 
                     async def _coord_message() -> bool:
                         """The person said something: the next boundary is now."""
@@ -8019,9 +8133,10 @@ class Engine:
                         a checkout changes under the run, which ends copies for the rest of it."""
 
                         def __init__(self) -> None:
-                            self._exec_server = getattr(
-                                (self_engine._llm_for(_models.execution, _models)
-                                 if _models.execution else llm), "server", None)
+                            _ep = (self_engine._llm_for(_models.execution, _models)
+                                   if _models.execution else llm)
+                            self._exec_server = getattr(_ep, "server", None)
+                            self._exec_model = getattr(_ep, "model", "") or ""
                             self._on = False
                             #: Attempts started and not yet landed or dropped: delegation id → node id.
                             self._out: dict[str, str] = {}
@@ -8131,9 +8246,10 @@ class Engine:
                             return "; ".join(said)
 
                         def width(self, n: int) -> int:
-                            # The EXECUTION model's server — where a leaf's calls go — not the
+                            # The EXECUTION model's server/model — where a leaf's calls go — not the
                             # orchestrator's; C4's load counts the other runs and this run's own.
-                            return _model_servers.concurrent_budget(self._exec_server, n, limit)[0]
+                            return _model_servers.concurrent_budget(
+                                self._exec_server, n, limit, model=self._exec_model)[0]
 
                         async def start(self, node, feedback: str = "", *, escalate: bool = False,
                                         width: int = 1) -> LeafRun:
@@ -9053,7 +9169,7 @@ class Engine:
                         if c is llm:
                             _ending_client.append(None)
                         else:
-                            _set_effort(c, "off")
+                            _set_effort(c, self._role_effort("utility", "off"))
                             _ending_client.append(c)
                     if _ending_client[0] is None:
                         return None
@@ -9092,6 +9208,18 @@ class Engine:
                 if item.attachments:
                     from glyph.documents.attachments import resolve_attachments
                     _attachments = resolve_attachments(item.session_id, item.attachments)
+                _plan_continue = None
+                if (not plan_mode and _living_plan is not None and _living_plan.approved
+                        and _living_plan_base):
+                    def _plan_continue():
+                        from glyph.knowledge.living_plan import LivingPlanStore, plan_stats as _lp_stats
+                        cur = LivingPlanStore(_living_plan_base).load(item.session_id)
+                        if cur is None or not cur.approved or cur.pause_between_milestones:
+                            return None
+                        if _lp_stats(cur)["all_done"]:
+                            return None
+                        nxt = next((m for m in cur.milestones if m.status != "done"), None)
+                        return (nxt.id, nxt.title) if nxt is not None else None
                 _mark = len(collected)
                 transcript = await run_task(item.text, llm, registry, store, emit, manifest=manifest,
                                disabled_skills=disabled["skill"],
@@ -9114,7 +9242,8 @@ class Engine:
                                # anyway, so the push could only make it ask again in a loop.
                                push_when_asking=_push_when_asking, read_only_intent=_read_only_intent,
                                inbox=self._open_inbox(item.session_id),
-                               attachments=_attachments)
+                               attachments=_attachments,
+                               plan_continue=_plan_continue)
                 _carried_saved = await self._save_carried(item.session_id, transcript, len(history or []), collected[_mark:],
                                          _budget, _answered_uid)
 
@@ -9576,6 +9705,10 @@ class Engine:
             # one that raises must neither stop the next nor turn a run that answered into an error.
             # It also runs when the run itself raised, and a raise here then hid that one.
             try:
+                await _settle_deferred_conflicts()
+            except Exception as _e:
+                await self._tail_failed(item, "settling sub-agent branches", _e, emit)
+            try:
                 await self._report_outstanding_work(item, work_dir, store, collected, emit,
                                                     before=_git_before)
             except Exception as _e:
@@ -10025,6 +10158,16 @@ class Engine:
         except Exception:                                        # noqa: BLE001 — never fail a run over it
             return 0
 
+    def _role_effort(self, role: str, fallback: str = "", *, session_override: str = "") -> str:
+        """Resolve thinking depth for a sub-role (`decomposition`, `verification`, `execution`,
+        `utility`, `escalation`): session override > Settings `role_reasoning_effort[role]`
+        (> legacy `worker_reasoning_effort` for execution) > `fallback`."""
+        settings = getattr(self, "_llm_settings", None) or {}
+        role_map = settings.get("role_reasoning_effort") or {}
+        configured = role_map.get(role, "") if isinstance(role_map, dict) else ""
+        legacy = settings.get("worker_reasoning_effort", "") if role == "execution" else ""
+        return resolve_effort(session_override, configured, legacy, fallback) or ""
+
     def _llm_for(self, model, models: RunModels | None = None):
         """A client for `model`; built as the conversation's explicit choice when it is one, and with
         the run's tier when it is the run's main model (any other model's tier is its own listed
@@ -10095,7 +10238,7 @@ class Engine:
             reviewer_llm, label = self._second_opinion_client(run_model, main_model, models)
         except Exception as exc:                            # noqa: BLE001
             return _so.CheckResult({}, "", failed=f"no reviewer model: {_describe_exc(exc)}")
-        _set_effort(reviewer_llm, effort)
+        _set_effort(reviewer_llm, self._role_effort("verification", effort))
         if not proposals:
             return _so.CheckResult({}, label)
         roots = await self._check_roots(project_id)
@@ -10310,7 +10453,7 @@ class Engine:
         from glyph.agent import second_opinion as _so
         run_model = getattr(run_llm, "model", None) or main_model or ""
         reviewer_llm, label = self._second_opinion_client(run_model, main_model, models)
-        _set_effort(reviewer_llm, effort)
+        _set_effort(reviewer_llm, self._role_effort("verification", effort))
         task = _so.review_task(item.text, answer, tree, checked)
         wd_note = (f"\n\nWorking directory: {work_dir}\nYour file reads already run here."
                    if work_dir else "")
@@ -10563,8 +10706,9 @@ class Engine:
             current_delegation["id"] = did
             current_delegation["actor"] = ""
         try:
-            # While it judges it holds a sequence on its server: other runs' shares count it (C4).
-            with _model_servers.SERVER_LOAD.branch(getattr(judge_llm, "server", None)):
+            # While it judges it holds a sequence on its server/model: other runs' shares count it (C4).
+            with _model_servers.SERVER_LOAD.branch(getattr(judge_llm, "server", None),
+                                                   model=getattr(judge_llm, "model", "") or ""):
                 return await run_agent(task, judge_llm, sub_registry, sub_emit,
                                 manifest=manifest, max_steps=sub_cap,
                                 context_limit=_window,
@@ -10808,7 +10952,7 @@ class Engine:
             verifier_manifest.add("verifier", verifier_extra)
             _verif_model = (models or self._settings_run_models()).verification or main_model
             _verif_llm = self.llm_factory(_verif_model)
-            _set_effort(_verif_llm, effort)
+            _set_effort(_verif_llm, self._role_effort("verification", effort))
             _ledger = _claims_tool = None
             if kind == "document":
                 # A document is verified claim by claim into a ledger code reads (agent/claims.py):
@@ -11044,7 +11188,7 @@ class Engine:
                 f"then inherits the parent task's check rather than being judged on prose alone."
             )
             llm = self._llm_for(_decomp_model, models)
-            _set_effort(llm, effort)
+            _set_effort(llm, self._role_effort("decomposition", effort))
             _on_token = (lambda d: emit(_ev.AssistantToken(delta=d))) if emit is not None else None
             _on_reasoning = (lambda d: emit(_ev.ReasoningToken(delta=d))) if emit is not None else None
             # `complete` has more implementations than the real client — every LLM double in the
@@ -11784,9 +11928,9 @@ class Engine:
                                has_history: bool, first_text: str, utility_llm=None) -> None:
         if has_history or not session:
             return
-        title = session.get("title") or ""
+        title = (session.get("title") or "").strip()
         # only rename auto-generated titles, never user-named or cron ("⏰") ones
-        if title != "New session" and not re.fullmatch(r"Session \d+", title):
+        if title not in ("", "New session", "New chat") and not re.fullmatch(r"(?:Session|Chat) \d+", title):
             return
         # Derive the title from the question itself — no extra (slow, token-heavy) LLM call.
         new_title = " ".join(first_text.split())[:48] or title

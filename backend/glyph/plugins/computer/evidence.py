@@ -57,11 +57,40 @@ _PHRASES = re.compile(r"\b(computer use|cua|on my mac|på min mac|native app|mac
 #: request.
 _UI_VERBS = re.compile(r"\b(open|click|press|type|tap|operate|drive|use|launch|compute|read|"
                        r"åbn|klik|tryk|skriv|brug|betjen|start)\b", re.IGNORECASE)
+#: Verbs that directly take an app as their object ("open Calculator", "åbn Lommeregner",
+#: "use the Notes app") — allowed up to three short determiners/modifiers before the app name.
+_APP_VERBS = (
+    r"\b(?:open|click|press|type|tap|operate|drive|use|launch|"
+    r"åbn|klik|tryk|skriv|brug|betjen|start)\s+"
+    r"(?:(?:the|a|an|my|your|din|min|den|det|installed|mac|macos|native|apple)\s+){0,3}"
+)
+#: Preposition + app name ("click the button in Safari", "type hello in Notes").
+_IN_APP = r"\b(?:in|into|on|from|i|på|fra)\s+(?:(?:the|my|your|min|din|den|det)\s+)?"
+#: Common English/Danish words that collide with macOS built-in `/System/Applications/*.app` stems.
+#: Matching these case-insensitively anywhere beside an unrelated UI verb caused system prompts like
+#: "Start building … (no placeholder shortcuts …)" to expose `computer` on `/System/Applications/Shortcuts.app`.
+#: For these names, require either an explicit `<name> app` / `<name>-appen` qualifier or a
+#: capitalized proper-noun occurrence directly targeted by a UI verb / preposition.
+_COMMON_APP_WORDS = frozenset({
+    "books", "calendar", "chess", "clock", "console", "contacts", "dictionary", "finder",
+    "freeform", "games", "grapher", "home", "journal", "mail", "maps", "messages", "music",
+    "news", "notes", "numbers", "pages", "passwords", "photos", "podcasts", "preview",
+    "reminders", "screenshot", "shortcuts", "stickies", "stocks", "terminal", "tips",
+    "translate", "weather",
+})
+
+
+def _proper_noun_pattern(name: str) -> str:
+    """Regex fragment matching `name` with its first letter capitalized (proper noun)."""
+    first, rest = name[0], name[1:]
+    if first.upper() == first.lower():
+        return re.escape(name)
+    return re.escape(first.upper()) + re.escape(rest)
 
 
 def asks_for_computer(text: str, app_names: Iterable[str]) -> bool:
     """Does the message ask Glyph to operate a Mac app? A phrase that says so, or an installed app's
-    name (a whole word, any case, 3+ characters) together with a verb that operates a UI."""
+    name (a whole word, 3+ characters) syntactically linked to a UI verb or explicit `app` noun."""
     text = text or ""
     if not text.strip():
         return False
@@ -69,13 +98,28 @@ def asks_for_computer(text: str, app_names: Iterable[str]) -> bool:
         return True
     if not _UI_VERBS.search(text):
         return False
-    folded = text.casefold()
     for name in app_names:
         n = (name or "").strip()
         if len(n) < 3:
             continue
-        if re.search(r"(?<!\w)" + re.escape(n.casefold()) + r"(?!\w)", folded):
+        esc = re.escape(n)
+        # Explicit "<App> app" / "<App>-appen" (e.g. "open the installed calculator app", "use the shortcuts app").
+        if re.search(rf"(?<!\w){esc}[\s-]app(?:en)?\b", text, re.IGNORECASE):
             return True
+        if n.casefold() in _COMMON_APP_WORDS:
+            # Generic English/Danish words (Shortcuts, Notes, Maps, Preview, ...) must appear
+            # capitalized directly after a UI verb or preposition so prose like "no placeholder
+            # shortcuts" or "use maps in map.js" does not falsely activate computer use.
+            prop = _proper_noun_pattern(n)
+            if re.search(rf"(?i:{_APP_VERBS}){prop}(?!\w)", text):
+                return True
+            if re.search(rf"(?i:{_IN_APP}){prop}(?!\w)", text):
+                return True
+        else:
+            if re.search(rf"{_APP_VERBS}{esc}(?!\w)", text, re.IGNORECASE):
+                return True
+            if re.search(rf"{_IN_APP}{esc}(?!\w)", text, re.IGNORECASE):
+                return True
     return False
 
 

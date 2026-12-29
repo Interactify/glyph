@@ -63,6 +63,13 @@ def _err(message: str) -> dict:
     return {"ok": False, "error": message}
 
 
+def _is_expired_capture(text: str | None) -> bool:
+    low = (text or "").lower()
+    return "capture has expired" in low or "capture_expired" in low or (
+        "capture binding failed" in low and "expired" in low
+    )
+
+
 class ComputerTool(Tool):
     name = "computer"
     description = (
@@ -316,6 +323,20 @@ class ComputerTool(Tool):
                 check_point(args.x, args.y, look.image_size)
                 r = await client.click(pid, wid, x=args.x, y=args.y, snapshot_id=look.snapshot_id,
                                        capture_id=look.capture_id, kind=a)
+                # Slow local reasoning models routinely spend >60s thinking after `look`, causing
+                # Cua Driver's capture TTL to expire before the point click arrives. Re-capture once
+                # and retry automatically when the window's pixel geometry is unchanged; if the
+                # window resized, refuse safely so stale coordinates never click the wrong target.
+                if not r.ok and _is_expired_capture(r.text):
+                    fresh = await client.window_state(pid, wid, screenshot=True)
+                    self._looks[(pid, wid)] = fresh
+                    if fresh.image_size and fresh.image_size == look.image_size and fresh.capture_id:
+                        r = await client.click(pid, wid, x=args.x, y=args.y,
+                                               snapshot_id=fresh.snapshot_id,
+                                               capture_id=fresh.capture_id, kind=a)
+                    else:
+                        return _err("capture expired and the window size changed — call look again "
+                                    "before clicking")
                 target = f"point ({args.x:g}, {args.y:g})"
             verb = {"click": "click", "double_click": "double-click", "right_click": "right-click"}[a]
             return self._result(verb, target, app, r)

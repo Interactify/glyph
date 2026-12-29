@@ -44,6 +44,8 @@ export type Session = {
   model?: string
   /** Sub-agent / worker model, as "<server>::<model>"; '' follows Settings, 'same' matches main. */
   worker_model?: string
+  /** Optional thinking depth override for workers; '' inherits Settings/orchestrator. */
+  worker_reasoning_effort?: string
   /** How many prompts wait on the person in this session (clarify, approval, password, blocked
    *  task, verify escalation, branch conflict) — the server's count when the list was read. Kept
    *  current, for every project's sessions, in store/needsYou.ts `useWaiting`. */
@@ -117,6 +119,7 @@ export type ChatModel = {
   nodes?: string[]
   placements?: RouterPlacement[]
   mem_gb?: number | null
+  reasoning_efforts?: string[]
 }
 export type ChatServer = {
   id: string; name: string; reachable: boolean; models: ChatModel[]
@@ -705,6 +708,12 @@ export const api = {
     const body = await res.json().catch(() => ({}))
     return { ok: false, error: body?.error ?? body?.detail ?? `HTTP ${res.status}` }
   },
+  async setSessionWorkerEffort(sessionId: string, worker_reasoning_effort: string): Promise<{ ok: boolean; error?: string }> {
+    const res = await apiFetch(`${API}/api/sessions/${sessionId}`, json('PATCH', { worker_reasoning_effort }))
+    if (res.ok) return { ok: true }
+    const body = await res.json().catch(() => ({}))
+    return { ok: false, error: body?.error ?? body?.detail ?? `HTTP ${res.status}` }
+  },
   async routerStatus(serverId: string, force = false): Promise<RouterStatus> {
     const q = force ? '?force=true' : ''
     const res = await apiFetch(`${API}/api/model-servers/${encodeURIComponent(serverId)}/router${q}`)
@@ -726,6 +735,32 @@ export const api = {
     const res = await apiFetch(`${API}/api/model-servers/${encodeURIComponent(serverId)}/router/unload`, json('POST', { model }))
     const body = await res.json().catch(() => ({}))
     if (res.ok && body?.ok !== false) return { ok: true, router: body?.router }
+    return { ok: false, error: body?.error ?? body?.detail ?? `HTTP ${res.status}` }
+  },
+  async setServerModelParallel(
+    serverId: string,
+    model: string,
+    parallel: number | null,
+  ): Promise<{
+    ok: boolean
+    model_parallel?: Record<string, number>
+    model_servers?: ModelServer[]
+    model_servers_version?: string
+    error?: string
+  }> {
+    const res = await apiFetch(
+      `${API}/api/model-servers/${encodeURIComponent(serverId)}/model-parallel`,
+      json('PATCH', { model, parallel }),
+    )
+    const body = await res.json().catch(() => ({}))
+    if (res.ok && body?.ok !== false) {
+      return {
+        ok: true,
+        model_parallel: body?.model_parallel,
+        model_servers: body?.model_servers,
+        model_servers_version: body?.model_servers_version,
+      }
+    }
     return { ok: false, error: body?.error ?? body?.detail ?? `HTTP ${res.status}` }
   },
   async setSessionCategory(sessionId: string, category: string) {
@@ -1327,6 +1362,9 @@ export type ModelServer = {
   api_key: string
   api_key_set?: boolean
   parallel: number
+  /** Optional per-model slot overrides (`model_id -> 1..16`), e.g. 4 for a 120 GB orchestrator
+   *  and 8 for a 35B worker on a multi-node Slipstream router. */
+  model_parallel?: Record<string, number>
   /** The screen's own key for a row, never sent: a new server's id follows its name as it is
    *  typed, and a React key that followed it would remount the input on every keystroke. */
   ui_key?: string
@@ -1345,6 +1383,8 @@ export type LlmSettings = {
   model_servers_version?: string
   utility_model: string
   execution_model: string
+  worker_reasoning_effort?: string
+  role_reasoning_effort?: Record<string, string>
   decomposition_model?: string
   verification_model?: string
   escalation_model?: string
@@ -1382,7 +1422,9 @@ export type LlmSettings = {
   loaded_context?: number
   /** What each think level measured on the configured model; {} until it is measured. */
   effort_levels?: Record<string, string>
+  effort_options?: string[]
   auto_decompose?: boolean
+  stop_containers_on_quit?: boolean
   loop_nudge?: number
   loop_stop?: number
 }
@@ -1401,6 +1443,12 @@ export type LlmCall = { id: string; model: string; state: 'queued' | 'running' |
 // tokens per second after the first token (reading the prompt does not count), the mean time to
 // that first token, the latest call's model and when it was measured (`at`, epoch seconds). Keyed by
 // server id on the `llm_queue` push and GET /api/llm-queue; a server with no measured call is absent.
+export type ModelSpeed = {
+  tok_s: number | null; ttft_ms: number | null; model: string | null; samples: number; at: number | null
+  streams?: number | null
+  total_tok_s?: number | null
+  live?: boolean
+}
 export type ServerSpeed = {
   /** PER STREAM, at the latest load: the mean writing speed of the last few calls made with
    *  `streams` calls running on the server at once. */
@@ -1410,6 +1458,8 @@ export type ServerSpeed = {
   total_tok_s?: number | null
   /** True while streams are actively writing on this server right now (live combined rate). */
   live?: boolean
+  /** Optional per-model speed breakdown (keeps coexisting Slipstream models separate). */
+  models?: Record<string, ModelSpeed>
 }
 
 
@@ -1450,7 +1500,8 @@ export type AppNotification = {
 export type ProcRecord = {
   id: string; project_id: string | null; session_id: string | null; command: string;
   cwd: string | null; pid: number | null; status: string; exit_code: number | null;
-  log_path: string | null; started_at: string; ended_at: string | null; kind: string
+  log_path: string | null; started_at: string; ended_at: string | null; kind: string;
+  rss_bytes?: number | null; cpu_percent?: number | null
 }
 
 export type McpTransport = 'stdio' | 'http' | 'sse'

@@ -378,6 +378,8 @@ class Database:
             "ALTER TABLE sessions ADD COLUMN model TEXT DEFAULT ''",
             # "<server id>::<model id>" for delegated sub-agents/workers; '' = follow Settings (execution_model or main), 'same' = same as main.
             "ALTER TABLE sessions ADD COLUMN worker_model TEXT DEFAULT ''",
+            # Per-session worker thinking depth override: '' = follow Settings/orchestrator; off|low|medium|high.
+            "ALTER TABLE sessions ADD COLUMN worker_reasoning_effort TEXT DEFAULT ''",
             "CREATE TABLE IF NOT EXISTS session_token (token TEXT PRIMARY KEY, username TEXT, exp INTEGER, created_at TEXT DEFAULT (datetime('now')))",
             "CREATE TABLE IF NOT EXISTS github_repos (slug TEXT PRIMARY KEY, url TEXT NOT NULL, local_path TEXT NOT NULL, default_branch TEXT NOT NULL, push_policy TEXT DEFAULT 'gated_pr', autonomy_level TEXT DEFAULT 'propose', project_id TEXT, added_at TEXT DEFAULT (datetime('now')), last_synced_at TEXT)",
             # per-repo autonomy dial (replaces push_policy in the gate); NULL on existing rows
@@ -975,6 +977,12 @@ class Database:
 
     async def set_session_worker_model(self, id: str, ref: str) -> None:
         await self.conn.execute("UPDATE sessions SET worker_model = ? WHERE id = ?", (ref, id))
+        await self.conn.commit()
+
+    async def set_session_worker_reasoning_effort(self, id: str, value: str) -> None:
+        await self.conn.execute(
+            "UPDATE sessions SET worker_reasoning_effort = ? WHERE id = ?", (value or "", id)
+        )
         await self.conn.commit()
 
     async def set_session_brief(self, id: str, text: str) -> None:

@@ -26,7 +26,7 @@ type SettingsState = {
    *  replaced, because `PUT /api/settings` resets every field the body leaves out. */
   savedSettings: LlmSettings | null
   load: () => Promise<void>
-  setField: (key: keyof LlmSettings, value: string | number | boolean) => void
+  setField: (key: keyof LlmSettings, value: string | number | boolean | Record<string, string>) => void
   /** Save `keys` (and, with `servers`, the server list and the primary's address and key). Another
    *  section's unsaved edits stay on screen, unsaved. */
   saveSection: (keys: (keyof LlmSettings)[], opts?: { servers?: boolean }) => Promise<void>
@@ -49,11 +49,16 @@ type SettingsState = {
   /** Index 0 is the primary and is never removed. */
   removeServer: (index: number) => void
   refreshServer: (id: string) => Promise<void>
+  /** Immediately persist a per-model parallel slot override (`null` clears back to server default). */
+  setModelParallel: (serverId: string, model: string, parallel: number | null) => Promise<{ ok: boolean; error?: string }>
 }
 
 /** The rows as the backend wants them: the primary's address and key from the top-level fields. */
 const bodyRows = (s: LlmSettings) =>
-  serverRows(s).map(({ id, name, base_url, api_key, parallel }) => ({ id, name, base_url, api_key, parallel }))
+  serverRows(s).map(({ id, name, base_url, api_key, parallel, model_parallel }) => ({
+    id, name, base_url, api_key, parallel,
+    ...(model_parallel && Object.keys(model_parallel).length > 0 ? { model_parallel } : {}),
+  }))
 
 /** Saved instantly by Appearance (`api.saveAppearance`): a section save carries what is on screen. */
 const INSTANT: (keyof LlmSettings)[] = ['ui_theme', 'ui_motion']
@@ -61,7 +66,7 @@ const INSTANT: (keyof LlmSettings)[] = ['ui_theme', 'ui_motion']
 const SERVER_KEYS: (keyof LlmSettings)[] = ['base_url', 'api_key', 'model_servers']
 /** Shown by GET, never sent as a choice: they do not make a section dirty. */
 const READ_ONLY = new Set<string>(['api_key_set', 'brave_api_key_set', 'model_servers_version',
-                                   'learned_context', 'loaded_context', 'effort_levels', 'presets'])
+                                   'learned_context', 'loaded_context', 'effort_levels', 'effort_options', 'presets'])
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
 
@@ -96,7 +101,7 @@ function renamed(settings: LlmSettings, from: string, to: string): Partial<LlmSe
 let inflight: { key: string; p: Promise<void> } | null = null
 
 export const useSettings = create<SettingsState>((set, get) => ({
-  settings: { base_url: '', model: '', api_key: '', utility_model: '', execution_model: '', decomposition_model: '', verification_model: '', escalation_model: '', categories: [], approve_risky: false, browser_vision: false, godot_backend: 'both', godot_editor_autorestart: true, searxng_url: 'http://localhost:8888', image_gen_enabled: false, video_gen_enabled: false, workspace: '', model_routing: true, single_model: false, self_improve: true, verify_before_done: false },
+  settings: { base_url: '', model: '', api_key: '', utility_model: '', execution_model: '', worker_reasoning_effort: '', role_reasoning_effort: {}, decomposition_model: '', verification_model: '', escalation_model: '', categories: [], approve_risky: false, browser_vision: false, stop_containers_on_quit: false, godot_backend: 'both', godot_editor_autorestart: true, searxng_url: 'http://localhost:8888', image_gen_enabled: false, video_gen_enabled: false, workspace: '', model_routing: true, single_model: false, self_improve: true, verify_before_done: false },
   savedSettings: null,
   presets: [],
   models: [],
@@ -338,5 +343,33 @@ export const useSettings = create<SettingsState>((set, get) => ({
         [id]: { models, for: key, ok: res.ok, msg: res.ok ? `${models.length} models found` : res.error ?? 'Could not connect' },
       },
     }))
+  },
+
+  setModelParallel: async (serverId, model, parallel) => {
+    const res = await api.setServerModelParallel(serverId, model, parallel)
+    if (!res.ok) return { ok: false, error: res.error }
+    set((s) => {
+      const applyMp = (rows: ModelServer[] | undefined): ModelServer[] | undefined => {
+        if (res.model_servers) return res.model_servers
+        if (!rows) return rows
+        return rows.map((r) =>
+          r.id === serverId ? { ...r, model_parallel: res.model_parallel ?? {} } : r,
+        )
+      }
+      const nextSettings: LlmSettings = {
+        ...s.settings,
+        model_servers: applyMp(s.settings.model_servers),
+        ...(res.model_servers_version ? { model_servers_version: res.model_servers_version } : {}),
+      }
+      const nextSaved: LlmSettings | null = s.savedSettings
+        ? {
+            ...s.savedSettings,
+            model_servers: applyMp(s.savedSettings.model_servers),
+            ...(res.model_servers_version ? { model_servers_version: res.model_servers_version } : {}),
+          }
+        : null
+      return { settings: nextSettings, savedSettings: nextSaved }
+    })
+    return { ok: true }
   },
 }))

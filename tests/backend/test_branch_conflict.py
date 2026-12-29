@@ -262,3 +262,116 @@ async def test_the_route_answers_the_card_through_the_engine(tmp_path, monkeypat
     out = await server.resolve_branch_conflict(cards[0]["id"],
                                                server.BranchConflictResolve(action="discard"))
     assert out["ok"] and out["resolved"] and _branches(repo) == []
+
+
+# ── deferred conflict settlement & auto-cleanup ───────────────────────────────────────────────
+
+
+async def test_settle_branch_handles_merged_cherry_picked_and_unmerged(tmp_path):
+    repo = _repo(tmp_path / "repo")
+    base = _git("rev-parse", "HEAD", cwd=repo)
+
+    # 1. Real merge into HEAD → merged + temporary glyph/sub/* branch deleted
+    _git("checkout", "-b", "glyph/sub/merged1", cwd=repo)
+    (repo / "m.txt").write_text("merged\n")
+    _git("add", "m.txt", cwd=repo)
+    _git("commit", "-m", "add m", cwd=repo)
+    _git("checkout", "master", cwd=repo)
+    _git("merge", "--no-ff", "-m", "merge sub", "glyph/sub/merged1", cwd=repo)
+    assert await _worktrees.settle_branch(str(repo), "glyph/sub/merged1", base) == "merged"
+    assert "glyph/sub/merged1" not in _branches(repo)
+    assert await _worktrees.settle_branch(str(repo), "glyph/sub/merged1", base) == "gone"
+
+    # 2. Cherry-picked into HEAD → merged + deleted
+    _git("checkout", "-b", "glyph/sub/picked1", base, cwd=repo)
+    (repo / "p.txt").write_text("picked\n")
+    _git("add", "p.txt", cwd=repo)
+    _git("commit", "-m", "add p", cwd=repo)
+    pick_sha = _git("rev-parse", "HEAD", cwd=repo)
+    _git("checkout", "master", cwd=repo)
+    _git("cherry-pick", pick_sha, cwd=repo)
+    assert await _worktrees.settle_branch(str(repo), "glyph/sub/picked1", base) == "merged"
+    assert "glyph/sub/picked1" not in _branches(repo)
+
+    # 3. Genuinely unmerged → kept as unmerged
+    _git("checkout", "-b", "glyph/sub/unmerged1", base, cwd=repo)
+    (repo / "u.txt").write_text("unmerged\n")
+    _git("add", "u.txt", cwd=repo)
+    _git("commit", "-m", "add u", cwd=repo)
+    _git("checkout", "master", cwd=repo)
+    assert await _worktrees.settle_branch(str(repo), "glyph/sub/unmerged1", base) == "unmerged"
+    assert "glyph/sub/unmerged1" in _branches(repo)
+
+
+async def test_orchestrator_merging_conflicted_branch_suppresses_card_and_cleans_branch(tmp_path):
+    """When the orchestrator merges a conflicted sub-agent branch itself during the run (like
+    normal integration), the user must NEVER see a 'Keep the branch' card and the temporary
+    glyph/sub/* branch is automatically cleaned up at run end."""
+    import re
+    from glyph.agent.llm import AssistantTurn
+
+    repo = _repo(tmp_path / "repo")
+    calls = [_delegate("c1", "write a.txt=first\n"), _delegate("c2", "write a.txt=second\n")]
+
+    class _MergingOrchestrator(_Writers):
+        async def complete(self, messages, tools, on_token=None, on_reasoning=None, should_stop=None):
+            res = await super().complete(messages, tools, on_token=on_token,
+                                         on_reasoning=on_reasoning, should_stop=should_stop)
+            # On the orchestrator's synthesis turn (after reports arrive), merge any reported
+            # glyph/sub/* branch right into master, just like a real Tech Lead does.
+            if res.content == "Done.":
+                joined = "\n".join(str(m.get("content", "")) for m in messages)
+                for br in sorted(set(re.findall(r"glyph/sub/[0-9a-f]+", joined))):
+                    _git("merge", "-X", "theirs", "--no-edit", br, cwd=repo)
+            return res
+
+    approvals = ApprovalManager()
+    _, events, _ = await _engine_run(_MergingOrchestrator(calls, parallel=3, barrier=2),
+                                     repo, approvals=approvals)
+    cards = [e for e in events if e.get("type") == "branch_conflict"]
+    assert cards == [], f"expected no user conflict cards after orchestrator merged, got {cards}"
+    assert approvals.pending("s1") == []
+    assert _branches(repo) == []
+    assert (repo / "a.txt").read_text() == "second\n"
+
+
+async def test_dirty_blocked_branch_auto_lands_once_orchestrator_commits_wip(tmp_path, monkeypatch):
+    """If a worker hits Blocked('dirty') mid-run because the orchestrator had uncommitted edits,
+    and the orchestrator commits its WIP before ending the run, Glyph auto-lands the delayed
+    branch at run end without ever showing a 'Keep the branch' card."""
+    repo = _repo(tmp_path / "repo")
+    real_land = _worktrees.land
+    land_calls = {"n": 0}
+
+    async def land_while_dirty(wt, lock, *a, **k):
+        land_calls["n"] += 1
+        if land_calls["n"] == 2:
+            # Simulate orchestrator having an uncommitted tracked edit when the 2nd worker lands.
+            (repo / "README").write_text("orchestrator wip\n")
+        return await real_land(wt, lock, *a, **k)
+
+    monkeypatch.setattr(_worktrees, "land", land_while_dirty)
+
+    calls = [_delegate("c1", "write first.txt=ok\n"), _delegate("c2", "write feature.txt=built\n")]
+
+    class _CommitWipOrchestrator(_Writers):
+        async def complete(self, messages, tools, on_token=None, on_reasoning=None, should_stop=None, **kw):
+            res = await super().complete(messages, tools, on_token=on_token,
+                                         on_reasoning=on_reasoning, should_stop=should_stop, **kw)
+            # Only commit on the post-report turn when README is actually dirty (the first turn
+            # right after `delegate` runs before background sub-agents have finished).
+            if res.content == "Done." and _git("status", "--porcelain", "README", cwd=repo):
+                _git("add", "README", cwd=repo)
+                _git("commit", "-m", "commit orchestrator wip", cwd=repo)
+            return res
+
+    approvals = ApprovalManager()
+    _, events, _ = await _engine_run(_CommitWipOrchestrator(calls, parallel=3, barrier=2),
+                                     repo, approvals=approvals)
+    cards = [e for e in events if e.get("type") == "branch_conflict"]
+    assert cards == [], f"expected auto-land at run end with no conflict card, got {cards}"
+    assert approvals.pending("s1") == []
+    assert _branches(repo) == []
+    assert (repo / "first.txt").read_text() == "ok\n"
+    assert (repo / "feature.txt").read_text() == "built\n"
+    assert (repo / "README").read_text() == "orchestrator wip\n"

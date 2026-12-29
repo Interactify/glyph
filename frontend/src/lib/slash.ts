@@ -1,4 +1,4 @@
-import { EFFORT_COST, EFFORT_LEVELS } from './effort'
+import { EFFORT_COST, EFFORT_LEVELS, effortLevelsFor } from './effort'
 import { skillSuggestions } from './skillAutocomplete'
 
 // The composer's `/` commands: ONE list, read by the parser that runs a command (App's
@@ -45,10 +45,11 @@ export function parseOnOff(arg: string): boolean | null {
 }
 
 /** A `/think` argument → the composer's effort value ('' = inherit), or null when it is not one. */
-export function parseThink(arg: string): string | null {
+export function parseThink(arg: string, allowed?: readonly string[] | null): string | null {
   const a = arg.trim().toLowerCase()
   if (a === 'inherit') return ''
-  return (EFFORT_LEVELS as readonly string[]).includes(a) ? a : null
+  const levels = allowed && allowed.length > 0 ? allowed : EFFORT_LEVELS
+  return (levels as readonly string[]).includes(a) ? a : null
 }
 
 export type Completion = {
@@ -68,16 +69,19 @@ export type CompletionContext = {
   /** What each level measured on the configured model (Settings' `effort_levels`); absent or
    *  empty until it is measured. */
   effortHints?: Record<string, string>
+  /** Server-advertised `reasoning_efforts` for the active model, when reported on `/v1/models`. */
+  effortOptions?: readonly string[]
 }
 
 const TOGGLES = new Set(['approve-all', 'plan-mode', 'verify'])
 
 function thinkOptions(ctx: CompletionContext): { arg: string; hint: string }[] {
+  const levels = effortLevelsFor(ctx.effortOptions)
   return [
     { arg: 'inherit', hint: ctx.inherited
       ? `inherits ${ctx.inherited} from the ${ctx.inheritedFrom}`
       : 'no level set anywhere' },
-    ...EFFORT_LEVELS.map((l) => ({ arg: l, hint: ctx.effortHints?.[l] || EFFORT_COST[l] })),
+    ...levels.map((l) => ({ arg: l, hint: ctx.effortHints?.[l] || EFFORT_COST[l] || l })),
   ]
 }
 

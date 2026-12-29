@@ -57,12 +57,12 @@ import { useProjects } from './store/projects'
 import { dbRowFor } from './store/resolveDbId'
 import { sendInto } from './lib/sendMessage'
 import { useSessionFlags, useSessionModel, useSessions } from './store/sessions'
-import { categoryCommand, runModelCommand, useChatModels } from './lib/sessionModel'
+import { categoryCommand, effortsForModel, runModelCommand, useChatModels } from './lib/sessionModel'
 import { useKnowledge } from './store/knowledge'
 import { slugify } from './lib/slug'
 import { parseSkillCommand } from './lib/skillCommand'
 import { parseOnOff, parseSlash, parseThink, SLASH_COMMANDS } from './lib/slash'
-import { EFFORT_LEVELS } from './lib/effort'
+import { effortLevelsFor } from './lib/effort'
 import { useChoices, useComposer, useFollowVerifyDefault } from './store/composer'
 import { useInbox } from './store/inbox'
 import { useProcesses } from './store/processes'
@@ -482,8 +482,12 @@ export default function App() {
       note(`Commands: ${SLASH_COMMANDS.map((c) => `/${c.name}${c.args ? ` ${c.args}` : ''}`).join(' · ')}`)
     } else if (cmd === 'think') {
       // The composer's switches: the same store functions their pills and ⌘K entries call.
-      const level = parseThink(rest)
-      if (level === null) return note(`Usage: /think <level> — inherit, ${EFFORT_LEVELS.join(', ')}`)
+      const sessModel = useSessions.getState().sessions.find((s) => s.id === sid)?.model ?? ''
+      const listing = useChatModels.getState().listing
+      const adv = effortsForModel(listing, sessModel || listing?.follow?.ref)
+      const opts = effortLevelsFor(adv.length ? adv : useSettings.getState().settings.effort_options)
+      const level = parseThink(rest, opts)
+      if (level === null) return note(`Usage: /think <level> — inherit, ${opts.join(', ')}`)
       useComposer.getState().setEffort(sid, level)
     } else if (cmd === 'approve-all' || cmd === 'plan-mode' || cmd === 'verify') {
       const on = parseOnOff(rest)

@@ -131,7 +131,14 @@ async def lifespan(app: FastAPI):
         await db.create_project(DEFAULT_PROJECT, "Default")
     # The git every git question below runs — checked before any of them asks (toolchain.py).
     await _check_git_at_boot(db)
-    await db.mark_orphan_processes_exited()  # any 'running' rows are from a prior, now-dead run
+    process_manager = ProcessManager(db, hub.broadcast)
+    try:
+        # Re-adopt any local processes that survived a crash/hard close (by GLYPH_RUN mark)
+        # before sweeping stale DB rows, so nothing Glyph started becomes invisible on reopen.
+        await process_manager.adopt_survivors()
+    except Exception as exc:
+        print(f"Glyph: process survivor adoption skipped: {exc}")
+        await db.mark_orphan_processes_exited()
     await db.mark_orphan_sessions_stopped()  # and so is any session still claiming to run
     # ...and so is any sub-agent. The run tail only ever settles the session it is ending, so a
     # delegation stranded by a crash has no path to it — its session is finished and no future tail
@@ -160,7 +167,6 @@ async def lifespan(app: FastAPI):
             await adopt_sessions(db, run_command=_run_command)
     except Exception as exc:
         print(f"Glyph: dev-environment adoption skipped: {exc}")
-    process_manager = ProcessManager(db, hub.broadcast)
     saved = await db.get_settings()
     for k in ("base_url", "model", "api_key", "utility_model",
                "execution_model", "decomposition_model", "verification_model", "escalation_model"):
@@ -170,10 +176,32 @@ async def lifespan(app: FastAPI):
     config.EXECUTION_MODEL = LLM_SETTINGS["execution_model"]
     if "llm_single_model" in saved:
         LLM_SETTINGS["single_model"] = saved["llm_single_model"] == "1"
+    if "llm_worker_reasoning_effort" in saved:
+        from glyph.agent.effort import normalize_effort
+        LLM_SETTINGS["worker_reasoning_effort"] = normalize_effort(saved["llm_worker_reasoning_effort"])
+    if "llm_role_reasoning_effort" in saved:
+        from glyph.agent.effort import normalize_role_efforts
+        try:
+            LLM_SETTINGS["role_reasoning_effort"] = normalize_role_efforts(
+                json.loads(saved["llm_role_reasoning_effort"])
+            )
+        except (json.JSONDecodeError, TypeError):
+            pass
+    # Keep legacy worker_reasoning_effort and role_reasoning_effort["execution"] in sync.
+    if LLM_SETTINGS["role_reasoning_effort"].get("execution"):
+        LLM_SETTINGS["worker_reasoning_effort"] = LLM_SETTINGS["role_reasoning_effort"]["execution"]
+    elif LLM_SETTINGS["worker_reasoning_effort"]:
+        LLM_SETTINGS["role_reasoning_effort"]["execution"] = LLM_SETTINGS["worker_reasoning_effort"]
     if "llm_model_servers" in saved:
         try:
             LLM_SETTINGS["model_servers"] = model_servers.stored_rows(
                 model_servers.normalize(json.loads(saved["llm_model_servers"]) or []))
+        except (json.JSONDecodeError, TypeError):
+            pass
+    if "llm_router_node_hints" in saved:
+        try:
+            from glyph import router_control as _rc
+            _rc.load_node_hints(json.loads(saved["llm_router_node_hints"]))
         except (json.JSONDecodeError, TypeError):
             pass
     # Keys from the environment, for a benchmark's scratch instance only: used by this process, never
@@ -247,6 +275,8 @@ async def lifespan(app: FastAPI):
         LLM_SETTINGS["network_access"] = saved["llm_network_access"] == "1"
     if "llm_auto_decompose" in saved:
         LLM_SETTINGS["auto_decompose"] = saved["llm_auto_decompose"] == "1"
+    if "llm_stop_containers_on_quit" in saved:
+        LLM_SETTINGS["stop_containers_on_quit"] = saved["llm_stop_containers_on_quit"] == "1"
     if "llm_loop_nudge" in saved:
         try:
             LLM_SETTINGS["loop_nudge"] = int(saved["llm_loop_nudge"])
@@ -465,7 +495,9 @@ async def lifespan(app: FastAPI):
         await asyncio.gather(*_ap_tasks, return_exceptions=True)
     for _life in reversed(plugin_packages.lifecycles()):
         await _life.shutdown(sys.modules[__name__])
-    await process_manager.stop_all()
+    await process_manager.stop_all(
+        stop_containers=bool(LLM_SETTINGS.get("stop_containers_on_quit", False)),
+    )
     await scheduler.stop()
     await engine.stop()
     if mcp_manager is not None:
@@ -513,6 +545,8 @@ LLM_SETTINGS = {
     "model_servers": [],
     "utility_model": "",  # smaller model for reflection/compression/titling ("" = use main)
     "execution_model": config.EXECUTION_MODEL,  # delegated sub-agents (execution) run on this ("" = use main)
+    "worker_reasoning_effort": "",  # optional thinking depth override for workers ("" = inherit orchestrator)
+    "role_reasoning_effort": {},    # per-role thinking depth overrides: {decomposition|verification|execution|utility|escalation: off|low|medium|high}
     "decomposition_model": "",  # model used to split big tasks into sub-tasks ("" = use main)
     "verification_model": "",   # model used to verify/judge task outcomes ("" = use main)
     "escalation_model": "",     # model used to retry a stuck leaf on a stronger model ("" = use main)
@@ -551,6 +585,7 @@ LLM_SETTINGS = {
     "auth_username": "",
     "auth_password_hash": "",
     "auto_decompose": True,   # auto-break-down large task leaves before execution (default on)
+    "stop_containers_on_quit": False,  # stop Glyph's own browser Docker containers on shutdown
     "loop_nudge": config.LOOP_NUDGE,   # unproductive turns before nudge
     "loop_stop": config.LOOP_STOP,     # unproductive turns before abort
     "github_bot_token": "",   # bot PAT used for clone/push/PR against GitHub (never echoed back)
@@ -2027,6 +2062,7 @@ class SessionPatch(BaseModel):
     working_dir: str | None = None
     model: str | None = None         # "<server id>::<model id>"; "" = follow the default
     worker_model: str | None = None  # "<server id>::<model id>"; "" = follow Settings; "same" = match main
+    worker_reasoning_effort: str | None = None  # "" = follow Settings/orchestrator; off|low|medium|high
     done: bool | None = None         # the person is finished with the chat (not the run status 'done')
 
 
@@ -2216,6 +2252,11 @@ async def patch_session(session_id: str, body: SessionPatch):
         await app.state.db.set_session_model(session_id, model_ref)
     if worker_ref is not None:
         await app.state.db.set_session_worker_model(session_id, worker_ref)
+    if body.worker_reasoning_effort is not None:
+        from glyph.agent.effort import normalize_effort
+        await app.state.db.set_session_worker_reasoning_effort(
+            session_id, normalize_effort(body.worker_reasoning_effort)
+        )
     if session and body.done:
         await app.state.db.set_session_done(session_id, True)
         _broadcast_open_chat_removed(session_id)
@@ -8729,9 +8770,14 @@ class ModelServerRow(BaseModel):
     #: None = keep the stored key. GET never sends keys back, so the screen cannot either.
     api_key: str | None = None
     parallel: int = model_servers.DEFAULT_PARALLEL
+    #: Optional per-model slot overrides (`{model_id: 1..16}`). None = keep stored overrides.
+    model_parallel: dict[str, int | None] | None = None
 
     def row(self) -> dict:
-        return self.model_dump()
+        d = self.model_dump()
+        if self.model_parallel is None:
+            d.pop("model_parallel", None)
+        return d
 
 
 class SettingsBody(BaseModel):
@@ -8748,6 +8794,8 @@ class SettingsBody(BaseModel):
     model_servers_version: str | None = None
     utility_model: str = ""
     execution_model: str = ""
+    worker_reasoning_effort: str | None = None
+    role_reasoning_effort: dict[str, str] | None = None
     decomposition_model: str = ""
     verification_model: str = ""
     escalation_model: str = ""
@@ -8773,6 +8821,7 @@ class SettingsBody(BaseModel):
     skill_archive_days: int = 7
     max_steps: int = 0
     auto_decompose: bool = True
+    stop_containers_on_quit: bool = False
     loop_nudge: int = 3
     loop_stop: int = 5
     # Appearance. The theme id is not constrained here — the frontend's own registry decides what a
@@ -8844,11 +8893,16 @@ async def get_settings():
     # What each think level measured on this model ({} until it is measured): the dial says what a
     # level does on THIS model, not what the names suggest (glyph/agent/effort_calibration.py).
     safe["effort_levels"] = {}
+    safe["effort_options"] = []
     if _model:
         try:
             from glyph.agent import effort_calibration
             _server, _plain = await _model_server(LLM_SETTINGS.get("model", ""))
-            safe["effort_levels"] = effort_calibration.describe(_server.base_url, _plain)
+            _adv = model_servers.reasoning_efforts_for(_server.base_url, _plain)
+            if _adv:
+                safe["effort_options"] = _adv
+            else:
+                safe["effort_levels"] = effort_calibration.describe(_server.base_url, _plain)
         except Exception:
             pass          # the settings screen must open whatever the measurement file holds
     if _model:
@@ -9101,6 +9155,20 @@ async def put_settings(body: SettingsBody):
     _servers_in_memory(_servers)
     # The list this save wrote, as the page now knows it: its next save is checked against this.
     _written_version = model_servers.servers_version(_servers)
+    if body.role_reasoning_effort is not None:
+        from glyph.agent.effort import normalize_role_efforts
+        _role_eff = normalize_role_efforts(body.role_reasoning_effort)
+        LLM_SETTINGS["role_reasoning_effort"] = _role_eff
+        LLM_SETTINGS["worker_reasoning_effort"] = _role_eff.get("execution", "")
+    elif body.worker_reasoning_effort is not None:
+        _we = normalize_effort(body.worker_reasoning_effort)
+        LLM_SETTINGS["worker_reasoning_effort"] = _we
+        _cur = dict(LLM_SETTINGS.get("role_reasoning_effort") or {})
+        if _we:
+            _cur["execution"] = _we
+        else:
+            _cur.pop("execution", None)
+        LLM_SETTINGS["role_reasoning_effort"] = _cur
     LLM_SETTINGS.update(single_model=body.single_model,
                         categories=categories, approve_risky=body.approve_risky,
                         browser_vision=body.browser_vision, searxng_url=body.searxng_url,
@@ -9111,6 +9179,7 @@ async def put_settings(body: SettingsBody):
                         skill_archive_days=body.skill_archive_days,
                         max_steps=body.max_steps,
                         auto_decompose=body.auto_decompose,
+                        stop_containers_on_quit=body.stop_containers_on_quit,
                         loop_nudge=body.loop_nudge,
                         loop_stop=body.loop_stop,
                         ui_theme=body.ui_theme,
@@ -9131,6 +9200,9 @@ async def put_settings(body: SettingsBody):
     # main server's `parallel` bounds how many projects run at once, read only when a worker wakes.
     await _store_servers(db, _servers)
     await db.set_setting("llm_single_model", "1" if body.single_model else "0")
+    if body.role_reasoning_effort is not None or body.worker_reasoning_effort is not None:
+        await db.set_setting("llm_role_reasoning_effort", json.dumps(LLM_SETTINGS.get("role_reasoning_effort") or {}))
+        await db.set_setting("llm_worker_reasoning_effort", LLM_SETTINGS.get("worker_reasoning_effort", ""))
     await db.set_setting("llm_categories", json.dumps(categories))
     await db.set_setting("llm_approve_risky", "1" if body.approve_risky else "0")
     await db.set_setting("llm_browser_vision", "1" if body.browser_vision else "0")
@@ -9153,6 +9225,7 @@ async def put_settings(body: SettingsBody):
     await db.set_setting("llm_skill_archive_days", str(body.skill_archive_days))
     await db.set_setting("llm_max_steps", str(body.max_steps))
     await db.set_setting("llm_auto_decompose", "1" if body.auto_decompose else "0")
+    await db.set_setting("llm_stop_containers_on_quit", "1" if body.stop_containers_on_quit else "0")
     await db.set_setting("llm_loop_nudge", str(body.loop_nudge))
     await db.set_setting("llm_loop_stop", str(body.loop_stop))
     await db.set_setting("llm_ui_theme", body.ui_theme)
@@ -10142,7 +10215,7 @@ async def start_living_plan(session_id: str, body: LivingPlanStartBody):
             await forget(session_id)
     prompt = (body.text or "").strip() or (
         f"The plan is approved. Start building from milestone `{active}` with high craft and "
-        f"visual/UX cohesion (no placeholder shortcuts unless the plan explicitly asks for them). "
+        f"visual/UX cohesion (no placeholder stubs unless the plan explicitly asks for them). "
         f"Use parallel `delegate` workers where tracks are genuinely independent, verify both "
         f"behavior and look/feel before moving on, and keep the plan updated honestly as you go."
     )
@@ -10525,16 +10598,37 @@ async def model_servers_load():
     the latest load (`streams`: the most calls that ran there at once), and `total_tok_s` is the
     server's own: every stream's tokens over the time it was writing in the last minute (null when
     it wrote nothing then). All null (samples 0) until a call has been measured there."""
-    from glyph.agent.llm import llm_load, llm_speed
+    from glyph.agent.llm import llm_load, llm_load_by_model, llm_speed
     counts = llm_load()
+    model_counts = llm_load_by_model()
     speed = llm_speed()
     out = []
     for s in model_servers.servers_from_settings(LLM_SETTINGS):
         running, queued = counts.get(s.id, (0, 0))
         sp = speed.get(s.id) or {"tok_s": None, "ttft_ms": None, "model": None, "samples": 0,
                                  "at": None, "streams": None, "total_tok_s": None}
+        sp_models = sp.get("models") if isinstance(sp.get("models"), dict) else {}
+        mc = model_counts.get(s.id, {})
+        all_models = list(dict.fromkeys([*mc.keys(), *sp_models.keys(), *s.model_parallel.keys()]))
+        model_rows = []
+        for mid in all_models:
+            mr, mq = mc.get(mid, (0, 0))
+            msp = sp_models.get(mid) or {}
+            model_rows.append({
+                "model": mid,
+                "parallel": model_servers.configured_parallel(s, mid),
+                "running": mr,
+                "queued": mq,
+                "tok_s": msp.get("tok_s"),
+                "ttft_ms": msp.get("ttft_ms"),
+                "streams": msp.get("streams"),
+                "total_tok_s": msp.get("total_tok_s"),
+                **({"live": True} if msp.get("live") else {}),
+            })
         out.append({"id": s.id, "name": s.name, "parallel": model_servers.configured_parallel(s),
-                    "running": running, "queued": queued, **sp})
+                    "running": running, "queued": queued, **sp,
+                    **({"model_parallel": dict(s.model_parallel)} if s.model_parallel else {}),
+                    **({"model_load": model_rows} if model_rows else {})})
     return {"servers": out}
 
 
@@ -10581,9 +10675,50 @@ class RouterUnloadBody(BaseModel):
     model: str
 
 
+class ModelParallelBody(BaseModel):
+    model: str
+    #: 1..16 to pin this model's parallel slots on the server; null or <=0 to clear (inherit default).
+    parallel: int | None = None
+
+
 def _configured_server(server_id: str) -> model_servers.ModelServer | None:
     return next((s for s in model_servers.servers_from_settings(LLM_SETTINGS) if s.id == server_id),
                 None)
+
+
+@app.patch("/api/model-servers/{server_id}/model-parallel")
+async def patch_server_model_parallel(server_id: str, body: ModelParallelBody):
+    """Set or clear a per-model parallel slot override on a configured model server."""
+    from dataclasses import replace as _dc_replace
+    servers = model_servers.servers_from_settings(LLM_SETTINGS)
+    idx = next((i for i, s in enumerate(servers) if s.id == server_id), None)
+    if idx is None:
+        return JSONResponse({"ok": False, "error": f"No model server {server_id!r}"}, status_code=404)
+    mid = model_servers.plain(body.model or "").strip()
+    if not mid:
+        return JSONResponse({"ok": False, "error": "model is required"}, status_code=400)
+    srv = servers[idx]
+    mp = dict(srv.model_parallel)
+    # Remove any existing entry matching case-insensitively before applying the new value.
+    for existing in [k for k in mp if model_servers.plain(k).strip().lower() == mid.lower()]:
+        mp.pop(existing, None)
+    if body.parallel is not None and int(body.parallel) > 0:
+        mp[mid] = model_servers.clamp_parallel(body.parallel)
+    updated = _dc_replace(srv, model_parallel=mp)
+    new_servers = [*servers[:idx], updated, *servers[idx + 1:]]
+    _servers_in_memory(new_servers)
+    _db = getattr(app.state, "db", None)
+    if _db is not None:
+        await _store_servers(_db, new_servers)
+    return {
+        "ok": True,
+        "server_id": updated.id,
+        "model": mid,
+        "parallel": model_servers.configured_parallel(updated, mid),
+        "model_parallel": dict(updated.model_parallel),
+        "model_servers": model_servers.public_rows(new_servers),
+        "model_servers_version": model_servers.servers_version(new_servers),
+    }
 
 
 @app.get("/api/model-servers/{server_id}/router")
@@ -10612,6 +10747,9 @@ async def post_server_router_load(server_id: str, body: RouterLoadBody):
     ok, data, status_code = await router_control.load_router_model(server, model_id, nodes)
     if not ok:
         return JSONResponse({"ok": False, "error": str(data)}, status_code=status_code)
+    _db = getattr(app.state, "db", None)
+    if _db is not None:
+        await _db.set_setting("llm_router_node_hints", json.dumps(router_control.export_node_hints()))
     st = await router_control.fetch_router_status(server, force=True)
     return {"ok": True, "result": data, "router": {"server_id": server.id, **st.to_dict()}}
 
@@ -10649,7 +10787,9 @@ async def model_server_models(server_id: str):
     except Exception as exc:
         return {"ok": False, "error": str(exc) or type(exc).__name__}
     model_servers.LISTER.remember(server, ids)
-    return {"ok": True, "models": ids, "context": context}
+    efforts = {mid: model_servers.reasoning_efforts_for(server.base_url, mid)
+               for mid in ids if model_servers.reasoning_efforts_for(server.base_url, mid)}
+    return {"ok": True, "models": ids, "context": context, **({"reasoning_efforts": efforts} if efforts else {})}
 
 
 @app.get("/api/detect-providers")

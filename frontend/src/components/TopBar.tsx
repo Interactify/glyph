@@ -105,9 +105,16 @@ function rate(tokS: number): string {
 /** What the pill says: the server's total while several streams share it, else one stream's speed —
  *  and when several shared it but nothing was written in the last minute, that it is per stream. */
 export function speedLabel(sp: ServerSpeed): string {
-  if (sp.live && sp.total_tok_s != null) return `${rate(sp.total_tok_s)} tok/s`
-  if ((sp.streams ?? 1) > 1) {
-    return sp.total_tok_s != null ? `${rate(sp.total_tok_s)} tok/s` : `${rate(sp.tok_s ?? 0)} tok/s per stream`
+  const streams = sp.streams ?? 1
+  if (sp.live && sp.total_tok_s != null) {
+    return streams > 1
+      ? `${rate(sp.total_tok_s)} tok/s (${streams}×${rate(sp.tok_s ?? sp.total_tok_s / streams)})`
+      : `${rate(sp.total_tok_s)} tok/s`
+  }
+  if (streams > 1) {
+    return sp.total_tok_s != null
+      ? `${rate(sp.total_tok_s)} tok/s (${streams}×${rate(sp.tok_s ?? sp.total_tok_s / streams)})`
+      : `${rate(sp.tok_s ?? 0)} tok/s per stream`
   }
   return `${rate(sp.tok_s ?? 0)} tok/s`
 }
@@ -146,7 +153,42 @@ export function speedDetail(sp: ServerSpeed, nowMs: number = Date.now()): string
   return parts.join(' · ')
 }
 
-function ServerPill({ server, primary, model, role, dot, live, waiting, video, speed, routerStatus, open, onToggleRouter }: {
+function modelParallelFor(server: ModelServer, modelId: string): number {
+  const mp = server.model_parallel
+  if (mp && modelId) {
+    const want = modelId.toLowerCase()
+    for (const [k, v] of Object.entries(mp)) {
+      if (k.toLowerCase() === want && typeof v === 'number' && v > 0) return Math.max(1, v)
+    }
+  }
+  return Math.max(1, server.parallel || 1)
+}
+
+function effectiveServerSlots(server: ModelServer, routerStatus?: RouterStatus): number {
+  const base = Math.max(1, server.parallel || 1)
+  if (!routerStatus?.supported) return base
+  const nodeCount = Object.keys(routerStatus.nodes).length
+  if (nodeCount < 2) return base
+  const active = routerStatus.models.filter((m) => (m.state === 'ready' || m.state === 'loading') && m.nodes.length > 0)
+  if (active.length === 0) return base
+  // Sum slot budgets across models loaded on disjoint partial-cluster nodes; if only one model is
+  // loaded, use its per-model override when set.
+  if (active.length === 1) return modelParallelFor(server, active[0].id)
+  const usedNodes = new Set<string>()
+  let total = 0
+  let disjoint = true
+  for (const m of active) {
+    if (m.nodes.some((n) => usedNodes.has(n))) {
+      disjoint = false
+      break
+    }
+    for (const n of m.nodes) usedNodes.add(n)
+    total += modelParallelFor(server, m.id)
+  }
+  return disjoint && total > 0 ? total : base
+}
+
+function ServerPill({ server, primary, model, role, dot, live, waiting, video, speed, routerStatus, modelLoad, open, onToggleRouter }: {
   server: ModelServer
   primary: boolean
   model: string
@@ -162,10 +204,12 @@ function ServerPill({ server, primary, model, role, dot, live, waiting, video, s
   speed?: ServerSpeed
   /** Slipstream router status when this server supports /router/status. */
   routerStatus?: RouterStatus
+  /** Per-model live call counts (`modelLower -> [running, queued]`) for Slipstream detail. */
+  modelLoad?: Record<string, [number, number]>
   open?: boolean
   onToggleRouter?: () => void
 }) {
-  const p = Math.max(1, server.parallel || 1)
+  const p = effectiveServerSlots(server, routerStatus)
   const sp = speed && speed.tok_s != null && (speed.samples > 0 || speed.live) ? speed : null
   const detail = sp ? speedDetail(sp) : ''
   const hasRouter = Boolean(routerStatus?.supported)
@@ -173,7 +217,21 @@ function ServerPill({ server, primary, model, role, dot, live, waiting, video, s
     ? routerStatus!.models.filter((m) => m.state === 'ready' || m.state === 'loading')
     : []
   const routerSummary = hasRouter && activeModels.length > 0
-    ? activeModels.map((m) => `${m.id}${m.nodes.length ? ` (${m.nodes.join('+')})` : ''}`).join(', ')
+    ? activeModels.map((m) => {
+        const slots = modelParallelFor(server, m.id)
+        const mRunning = modelLoad?.[m.id.toLowerCase()]?.[0] ?? 0
+        const mSp = speed?.models
+          ? Object.entries(speed.models).find(([k]) => k.toLowerCase() === m.id.toLowerCase())?.[1]
+          : undefined
+        const mRate = mSp
+          ? (mSp.live && mSp.total_tok_s != null
+              ? ` · ${rate(mSp.total_tok_s)} tok/s`
+              : mSp.tok_s != null
+                ? ` · ${rate((mSp.streams ?? 1) > 1 && mSp.total_tok_s != null ? mSp.total_tok_s : mSp.tok_s)} tok/s`
+                : '')
+          : ''
+        return `${m.id}${m.nodes.length ? ` (${m.nodes.join('+')})` : ''} ${mRunning}/${slots}${mRate}`
+      }).join(', ')
     : ''
   const title = [
     `${server.name}${primary ? ' (primary)' : ''}${server.base_url ? ` — ${server.base_url}` : ''}`,
@@ -315,9 +373,17 @@ export function TopBar({
   // [running, queued for a slot, held back while an image or a video renders] — QueuePanel names the third
   // apart too; counted as queued, it read as a slot shortage.
   const load: Record<string, [number, number, number]> = {}
+  const modelLoadByServer: Record<string, Record<string, [number, number]>> = {}
   for (const c of calls) {
-    const n = (load[c.server || primaryId] ??= [0, 0, 0])
+    const sid = c.server || primaryId
+    const n = (load[sid] ??= [0, 0, 0])
     n[c.state === 'running' ? 0 : c.state === 'waiting_media' ? 2 : 1] += 1
+    const mk = (c.model || '').toLowerCase()
+    if (mk) {
+      const sm = (modelLoadByServer[sid] ??= {})
+      const mn = (sm[mk] ??= [0, 0])
+      mn[c.state === 'running' ? 0 : 1] += 1
+    }
   }
   const chord = paletteChord()
 
@@ -359,6 +425,7 @@ export function TopBar({
               video={load[srv.id]?.[2] ?? 0}
               speed={speed?.[srv.id]}
               routerStatus={rStatus}
+              modelLoad={modelLoadByServer[srv.id]}
               open={openRouterId === srv.id}
               onToggleRouter={() => {
                 const next = openRouterId === srv.id ? null : srv.id

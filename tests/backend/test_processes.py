@@ -142,3 +142,133 @@ async def test_adopt_detached_shows_in_running_and_stops_cleanly(tmp_path, monke
             os.kill(pid, 9)
         except ProcessLookupError:
             pass
+
+
+async def test_adopt_survivors_reattaches_live_db_row_and_adopts_untracked_marked(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from glyph import leftovers
+
+    monkeypatch.setattr("glyph.config.GLYPH_HOME", str(tmp_path))
+    d = await Database.connect(":memory:")
+
+    def _spawn_detached(mark: str) -> int:
+        detach = (
+            f"{sys.executable} -c \"import os,sys,time\n"
+            "if os.fork(): os._exit(0)\n"
+            "os.setsid()\n"
+            "print(os.getpid(), flush=True)\n"
+            "sys.stdout.close(); os.close(1); os.close(2)\n"
+            "time.sleep(60)\""
+        )
+        out = subprocess.run(
+            detach, shell=True, capture_output=True, text=True, timeout=10,
+            env={**os.environ, leftovers.MARK: mark},
+        ).stdout.strip()
+        return int(out)
+
+    pid_in_db = _spawn_detached("run-survive-db")
+    pid_untracked = _spawn_detached("run-survive-new")
+    pm = ProcessManager(d, lambda e: None, list_containers=lambda: [])
+    pm._poll_interval = 0.05
+    try:
+        # Simulate prior server session: one live row, one dead row in DB; plus one live marked
+        # process that never made it into the DB before a crash.
+        await d.add_process("row-live", "p1", "s1", "python3 live", str(tmp_path), pid_in_db, "", kind="local")
+        await d.add_process("row-dead", "p1", "s1", "python3 dead", str(tmp_path), 99999999, "", kind="local")
+
+        res = await pm.adopt_survivors(
+            scan_marked=lambda **kw: [
+                p for p in leftovers.all_marked(**kw)
+                if p["pid"] in (pid_in_db, pid_untracked)
+            ],
+        )
+        assert res == {"reattached": 1, "adopted": 1, "exited": 1}
+
+        listed = await pm.list()
+        running_pids = {r["pid"] for r in listed["running"]}
+        assert running_pids == {pid_in_db, pid_untracked}
+        # Existing DB row keeps its original id and metadata.
+        reattached_row = next(r for r in listed["running"] if r["pid"] == pid_in_db)
+        assert reattached_row["id"] == "row-live"
+        assert reattached_row["project_id"] == "p1"
+        # Dead row was marked exited.
+        assert any(r["id"] == "row-dead" and r["status"] == "exited" for r in listed["history"])
+
+        # Both survivors can be cleanly stopped via ProcessManager.stop_all().
+        await pm.stop_all()
+        assert not leftovers._alive(pid_in_db)
+        assert not leftovers._alive(pid_untracked)
+        assert (await pm.list())["running"] == []
+    finally:
+        await pm.stop_all()
+        for pid in (pid_in_db, pid_untracked):
+            try:
+                os.kill(pid, 9)
+            except ProcessLookupError:
+                pass
+
+
+async def test_list_attaches_live_rss_cpu_and_glyph_containers(tmp_path, monkeypatch):
+    from glyph.agent.processes import _parse_docker_mem_bytes
+
+    assert _parse_docker_mem_bytes("245.5MiB / 7.775GiB") == int(245.5 * 1024 * 1024)
+    assert _parse_docker_mem_bytes("1.5GiB / 8GiB") == int(1.5 * 1024 ** 3)
+    assert _parse_docker_mem_bytes("bad") is None
+
+    monkeypatch.setattr("glyph.config.GLYPH_HOME", str(tmp_path))
+    d = await Database.connect(":memory:")
+    events = []
+    stopped_containers = []
+    container_running = [True]
+
+    def fake_containers():
+        if not container_running[0]:
+            return []
+        return [{
+            "id": "container:glyph-search-browser",
+            "project_id": None, "session_id": None,
+            "command": "glyph-search-browser (glyph-search-browser:latest)",
+            "cwd": "Up 2 hours", "pid": None, "status": "running",
+            "exit_code": None, "log_path": None, "started_at": "2026-12-25 10:00:00",
+            "ended_at": None, "kind": "container", "service": "glyph-search-browser", "env_key": "",
+            "rss_bytes": 420 * 1024 * 1024, "cpu_percent": 1.2,
+        }]
+
+    def fake_stop_container(name: str) -> bool:
+        stopped_containers.append(name)
+        container_running[0] = False
+        return True
+
+    pm = ProcessManager(
+        d, events.append,
+        sample_resources=lambda: ({}, {rec["pid"]: (128 * 1024 * 1024, 3.5)}),
+        list_containers=fake_containers,
+        stop_container=fake_stop_container,
+        read_container_log=lambda name, lines=200: {"log": f"logs for {name}", "missing": False},
+    )
+    rec = await pm.start("sleep 60", str(tmp_path), "proj", "sess")
+    try:
+        listed = await pm.list()
+        by_id = {r["id"]: r for r in listed["running"]}
+        assert by_id[rec["id"]]["rss_bytes"] == 128 * 1024 * 1024
+        assert by_id[rec["id"]]["cpu_percent"] == 3.5
+        assert by_id["container:glyph-search-browser"]["kind"] == "container"
+        assert by_id["container:glyph-search-browser"]["rss_bytes"] == 420 * 1024 * 1024
+
+        # Container logs work via the same endpoint helper.
+        clog = await pm.read_log("container:glyph-search-browser")
+        assert clog == {"log": "logs for glyph-search-browser", "missing": False}
+
+        # Default stop_all leaves containers running; stop_containers=True stops them too.
+        await pm.stop_all(stop_containers=False)
+        assert stopped_containers == []
+        assert container_running[0] is True
+
+        await pm.stop_all(stop_containers=True)
+        assert stopped_containers == ["glyph-search-browser"]
+        assert container_running[0] is False
+        assert any(e.get("event") == "stop" and e.get("process", {}).get("id") == "container:glyph-search-browser"
+                   for e in events)
+    finally:
+        await pm.stop_all()

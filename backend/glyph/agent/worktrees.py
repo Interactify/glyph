@@ -263,6 +263,27 @@ async def _commit_args(repo: str) -> list[str]:
 # Qualifying (sync — a quick local gate, never awaited by callers that just want a yes/no)
 # ---------------------------------------------------------------------------
 
+def _is_glyph_meta(path: str) -> bool:
+    """Whether `path` (from git porcelain output) is Glyph's own per-repo metadata folder."""
+    p = (path or "").strip().strip('"').replace("\\", "/")
+    return p == ".glyph" or p.startswith(".glyph/")
+
+
+def _non_glyph_porcelain(porcelain: str) -> list[str]:
+    """Paths from `git status --porcelain` excluding `.glyph/` metadata (e.g. Living Plan files
+    updated mid-run by the `plan` tool, which must never block worktree branching or landing)."""
+    out: list[str] = []
+    for ln in (porcelain or "").splitlines():
+        if len(ln) < 4:
+            continue
+        p = ln[3:]
+        if " -> " in p:
+            p = p.split(" -> ", 1)[1]
+        if not _is_glyph_meta(p):
+            out.append(p)
+    return out
+
+
 def branching_blocker(work_dir: str, part_roots: list[str]) -> str | None:
     """`None` when branching may be used for this turn's `work_dir`; else a one-line reason:
     "not a git repo", "the working tree has uncommitted changes", "more than one repository", or
@@ -296,7 +317,7 @@ def branching_blocker(work_dir: str, part_roots: list[str]) -> str | None:
     )
     if status.returncode != 0:
         return "not a git repo"
-    if status.stdout.strip():
+    if _non_glyph_porcelain(status.stdout):
         return "the working tree has uncommitted changes"
 
     return None
@@ -348,7 +369,7 @@ def copy_blocker(work_dir: str, repos: list[str]) -> str | None:
         st = subprocess.run(["git", "-C", t, "status", "--porcelain"], capture_output=True, text=True)
         if st.returncode != 0:
             return f"{name} could not be read by git"
-        if st.stdout.strip():
+        if _non_glyph_porcelain(st.stdout):
             return f"{name} has uncommitted changes"
     root = layout_root(work_dir, repos)
     if root and root not in tops:
@@ -725,7 +746,7 @@ async def dependency_dirs(path: str) -> set[str]:
 #: Folders a sub-agent makes to RUN things — the preamble tells it to install what it needs in its
 #: worktree — and never its work. Left out of Glyph's commit unless the repository already tracks
 #: something in them: committed, a virtualenv's links refused the whole landing.
-_TOOL_DIRS = (".venv", "node_modules")
+_TOOL_DIRS = (".venv", "node_modules", ".glyph")
 
 
 async def _left_out(path: str, copied) -> list[str]:
@@ -880,8 +901,9 @@ async def _checkout_now(repo: str, branch: str) -> "Blocked | tuple[str, str, st
     code, dirty, err = await _git("status", "--porcelain", "--untracked-files=no", cwd=repo)
     if code != 0:
         return Blocked("busy" if "index.lock" in err else "git", [], branch, err.strip(), onto=name)
-    if dirty.strip():
-        return Blocked("dirty", [ln[3:] for ln in dirty.splitlines() if ln[3:]], branch, onto=name)
+    dirty_paths = _non_glyph_porcelain(dirty)
+    if dirty_paths:
+        return Blocked("dirty", dirty_paths, branch, onto=name)
     return ref, name, head.strip()
 
 
@@ -1431,6 +1453,41 @@ async def delete_branch(repo: str, branch: str) -> None:
 async def has_work(wt: Worktree) -> bool:
     """Whether `wt.branch` holds any commit since its base."""
     return bool(await _range(wt.repo, wt.base, wt.branch))
+
+
+async def settle_branch(repo: str, branch: str, base: str = "") -> str:
+    """Check whether a deferred `glyph/sub/*` branch was already integrated into `HEAD` during
+    the run, and delete the temporary branch if so.
+
+    Returns:
+      - ``"gone"``: branch no longer exists (already deleted or landed).
+      - ``"merged"``: branch is an ancestor of ``HEAD`` or every patch on it is already in ``HEAD``
+        (via ``git cherry``); the temporary branch has been deleted.
+      - ``"unmerged"``: branch still holds commits not present in ``HEAD``.
+    """
+    if not branch:
+        return "gone"
+    rc_ref, _, _ = await _git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=repo)
+    if rc_ref != 0:
+        return "gone"
+    is_glyph_branch = branch.startswith("glyph/sub/")
+    # 1. Real merge or fast-forward into HEAD.
+    rc_anc, _, _ = await _git("merge-base", "--is-ancestor", f"refs/heads/{branch}", "HEAD", cwd=repo)
+    merged = (rc_anc == 0)
+    # 2. Cherry-picked / patch-equivalent commits already in HEAD (no `+ <sha>` lines left).
+    if not merged:
+        args = ["cherry", "HEAD", f"refs/heads/{branch}"]
+        if base:
+            args.append(base)
+        rc_ch, ch_out, _ = await _git(*args, cwd=repo)
+        if rc_ch == 0 and not any(ln.startswith("+ ") for ln in ch_out.splitlines()):
+            merged = True
+    if not merged:
+        return "unmerged"
+    if is_glyph_branch:
+        # Safe: every commit is already in HEAD; remove the temporary sub-agent branch.
+        await _git("branch", "-D", branch, cwd=repo)
+    return "merged"
 
 
 # ---------------------------------------------------------------------------

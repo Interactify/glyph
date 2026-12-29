@@ -406,3 +406,220 @@ async def test_engine_runs_planner_and_worker_on_separate_models_in_one_session(
 
     assert ("primary::GLM-5.3-Flash-2.5bpw", True) in built
     assert ("primary::Qwen4-35B-A3B", True) in built
+
+
+def test_per_model_parallel_overrides_limiter_and_background_width():
+    srv = ModelServer(
+        "slip", "Slipstream", "http://router:8080/v1", parallel=4,
+        model_parallel={"Qwen4-35B-A3B": 8},
+    )
+    rc.remember_router_status(srv, rc.parse_router_status(TWO_NODE_STATUS))
+
+    assert ms.configured_parallel(srv, "GLM-5.3-Flash-2.5bpw") == 4
+    assert ms.configured_parallel(srv, "Qwen4-35B-A3B") == 8
+    assert ms.configured_parallel(srv, "qwen4-35b-a3b") == 8
+
+    sem_glm = ms.limiter_for(srv, "GLM-5.3-Flash-2.5bpw")
+    sem_qwen = ms.limiter_for(srv, "Qwen4-35B-A3B")
+    assert sem_glm is not sem_qwen
+    assert sem_glm._value == 4
+    assert sem_qwen._value == 8
+
+    assert ms.background_width(
+        srv, srv, orchestrator_model="GLM-5.3-Flash-2.5bpw", subagent_model="Qwen4-35B-A3B"
+    ) == 8
+    assert ms.concurrent_budget(srv, 10, 131072, model="Qwen4-35B-A3B") == (8, 131072)
+    assert ms.concurrent_budget(srv, 10, 131072, model="GLM-5.3-Flash-2.5bpw") == (4, 131072)
+
+
+def test_server_load_spare_and_reply_slots_respect_coexisting_models():
+    import contextvars
+
+    srv = ModelServer(
+        "slip", "Slipstream", "http://router:8080/v1", parallel=4,
+        model_parallel={"Qwen4-35B-A3B": 8},
+    )
+    rc.remember_router_status(srv, rc.parse_router_status(TWO_NODE_STATUS))
+
+    def run_check():
+        # Another active run with a GLM orchestrator + 1 Qwen worker branch
+        other_ctx = contextvars.copy_context()
+        other_tok = other_ctx.run(lambda: ms.SERVER_LOAD.register_run(srv, model="GLM-5.3-Flash-2.5bpw"))
+        other_branch = other_ctx.run(lambda: ms.SERVER_LOAD.branch(srv, model="Qwen4-35B-A3B"))
+        other_ctx.run(other_branch.__enter__)
+
+        # Current run: GLM orchestrator + 4 Qwen worker branches
+        tok = ms.SERVER_LOAD.register_run(srv, model="GLM-5.3-Flash-2.5bpw")
+        branches = [ms.SERVER_LOAD.branch(srv, model="Qwen4-35B-A3B") for _ in range(4)]
+        try:
+            for b in branches:
+                b.__enter__()
+            # Qwen's 8 slots: only the other run's 1 Qwen branch counts (neither GLM orchestrator conflicts!)
+            assert ms.spare_slots(srv, model="Qwen4-35B-A3B") == 7
+            # GLM's 4 slots: our 4 Qwen branches do NOT block GLM replies; only the other run's GLM orchestrator counts!
+            assert ms.reply_slots(srv, model="GLM-5.3-Flash-2.5bpw") == 3
+        finally:
+            for b in branches:
+                b.__exit__(None, None, None)
+            ms.SERVER_LOAD.release(tok)
+            other_ctx.run(lambda: other_branch.__exit__(None, None, None))
+            ms.SERVER_LOAD.release(other_tok)
+
+    contextvars.copy_context().run(run_check)
+
+
+def test_node_hints_export_and_reload_round_trip():
+    rc.set_node_hint("slip", "GLM-5.3-Flash-2.5bpw", "chip")
+    rc.set_node_hint("slip", "Qwen4-35B-A3B", "chap")
+    exported = rc.export_node_hints()
+    assert exported == {
+        "slip::glm-5.3-flash-2.5bpw": "chip",
+        "slip::qwen4-35b-a3b": "chap",
+    }
+    rc.reset_node_hints()
+    assert rc.get_node_hint("slip", "Qwen4-35B-A3B") == ""
+    rc.load_node_hints(exported)
+    assert rc.get_node_hint("slip", "GLM-5.3-Flash-2.5bpw") == "chip"
+    assert rc.get_node_hint("slip", "Qwen4-35B-A3B") == "chap"
+
+
+async def test_maybe_prewarm_model_starts_stopped_coexisting_model_without_evicting(monkeypatch):
+    srv = ModelServer("slip", "Slipstream", "http://router:8080/v1", parallel=4)
+    rc.remember_router_status(srv, rc.parse_router_status(TWO_NODE_STATUS))
+
+    loaded: list[tuple[str, list[str] | None]] = []
+
+    async def fake_load(server, model_id, nodes=None, **kw):
+        loaded.append((model_id, nodes))
+        return True, {"ok": True}, 200
+
+    monkeypatch.setattr(rc, "load_router_model", fake_load)
+
+    # Stopped coexisting model with free capacity on spark-beta → pre-warmed!
+    assert rc.maybe_prewarm_model(srv, "Qwen4-35B-A3B", avoid_model="GLM-5.3-Flash-2.5bpw") is True
+    # Deduplicated while in flight
+    assert rc.maybe_prewarm_model(srv, "Qwen4-35B-A3B", avoid_model="GLM-5.3-Flash-2.5bpw") is False
+    # Non-coexisting 2-node model → never pre-warmed
+    assert rc.maybe_prewarm_model(srv, "Big-2Node", avoid_model="GLM-5.3-Flash-2.5bpw") is False
+    # Already-ready model → skipped
+    assert rc.maybe_prewarm_model(srv, "GLM-5.3-Flash-2.5bpw") is False
+
+    await asyncio.sleep(0)
+    assert loaded == [("Qwen4-35B-A3B", ["spark-beta"])]
+
+    # When target node lacks unheld memory, never pre-warm (avoids evicting another loaded model)
+    tight = copy.deepcopy(TWO_NODE_STATUS)
+    tight["nodes"]["spark-beta"]["held_gb"] = 100.0
+    rc.remember_router_status(srv, rc.parse_router_status(tight))
+    assert rc.maybe_prewarm_model(srv, "Qwen4-35B-A3B", avoid_model="GLM-5.3-Flash-2.5bpw") is False
+
+
+def test_patch_model_parallel_endpoint_persists_and_clears(monkeypatch):
+    from glyph import server
+
+    saved = copy.deepcopy(server.LLM_SETTINGS)
+    server.LLM_SETTINGS["model_servers"] = [
+        {"id": "slip", "name": "Slipstream", "base_url": "http://router:8080/v1", "parallel": 2},
+    ]
+    server.LLM_SETTINGS["base_url"] = "http://router:8080/v1"
+    try:
+        with TestClient(server.app) as c:
+            res = c.patch(
+                "/api/model-servers/slip/model-parallel",
+                json={"model": "Qwen4-35B-A3B", "parallel": 8},
+            )
+            assert res.status_code == 200
+            body = res.json()
+            assert body["ok"] is True
+            assert body["parallel"] == 8
+            assert body["model_parallel"] == {"Qwen4-35B-A3B": 8}
+
+            srv = ms.servers_from_settings(server.LLM_SETTINGS)[0]
+            assert ms.configured_parallel(srv, "Qwen4-35B-A3B") == 8
+            assert ms.configured_parallel(srv, "GLM-5.3-Flash-2.5bpw") == 2
+
+            # Clear back to server default
+            clr = c.patch(
+                "/api/model-servers/slip/model-parallel",
+                json={"model": "Qwen4-35B-A3B", "parallel": None},
+            )
+            assert clr.status_code == 200
+            assert clr.json()["model_parallel"] == {}
+            assert clr.json()["parallel"] == 2
+    finally:
+        server.LLM_SETTINGS.clear()
+        server.LLM_SETTINGS.update(saved)
+
+
+async def test_load_retry_supports_long_spark_cold_load_and_stops_on_cancel(monkeypatch):
+    from glyph.agent.llm import OllamaClient
+
+    assert sum(OllamaClient._LOAD_RETRY_BACKOFF_S) >= 40.0
+
+    client = OllamaClient(model="GLM-5.3-Flash-2.5bpw", base_url="http://router:8080/v1")
+    # Fast schedule for test execution
+    monkeypatch.setattr(client, "_LOAD_RETRY_BACKOFF_S", (0.01, 0.01, 0.01, 0.01, 0.01))
+
+    attempts = 0
+
+    async def flaky(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts < 6:
+            raise RuntimeError("503 model is loading")
+        return {"content": "ready", "reasoning": "", "tool_calls": [], "finish_reason": "stop", "usage": {}}
+
+    monkeypatch.setattr(client, "_stream_once", flaky)
+    res = await client._stream_with_load_retry([], None, None, None, None, {})
+    assert res["content"] == "ready"
+    assert attempts == 6
+
+    # Stop cancels immediately during retry wait
+    attempts = 0
+    monkeypatch.setattr(client, "_LOAD_RETRY_BACKOFF_S", (10.0,))
+    stopped = {"flag": False}
+
+    async def always_loading(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        stopped["flag"] = True
+        raise RuntimeError("503 model is loading")
+
+    monkeypatch.setattr(client, "_stream_once", always_loading)
+    with pytest.raises(RuntimeError, match="is loading"):
+        await client._stream_with_load_retry([], None, None, None, lambda: stopped["flag"], {})
+    assert attempts == 1
+
+
+def test_llm_speed_isolates_coexisting_models_and_peaks():
+    from glyph.agent import llm as _llm
+
+    srv = ModelServer("slip", "Slipstream", "http://router:8080/v1", parallel=4,
+                      model_parallel={"Qwen4-35B-A3B": 8})
+    rc.remember_router_status(srv, rc.parse_router_status(TWO_NODE_STATUS))
+
+    _llm._llm_calls.clear()
+    _llm._reset_speed_samples()
+    try:
+        _llm._llm_set("g1", "GLM-5.3-Flash-2.5bpw", "running", "slip", server_obj=srv)
+        _llm._llm_set("q1", "Qwen4-35B-A3B", "running", "slip", server_obj=srv)
+        _llm._llm_set("q2", "Qwen4-35B-A3B", "running", "slip", server_obj=srv)
+        _llm._llm_set("q3", "Qwen4-35B-A3B", "running", "slip", server_obj=srv)
+
+        assert _llm._llm_calls["g1"]["peak"] == 1
+        assert _llm._llm_calls["q1"]["peak"] == 3
+        assert _llm._llm_calls["q2"]["peak"] == 3
+        assert _llm._llm_calls["q3"]["peak"] == 3
+
+        _llm.record_speed("slip", "GLM-5.3-Flash-2.5bpw", 38.0, 500, streams=1)
+        _llm.record_speed("slip", "Qwen4-35B-A3B", 62.0, 220, streams=3)
+
+        sp = _llm.llm_speed()["slip"]
+        assert "models" in sp
+        assert sp["models"]["GLM-5.3-Flash-2.5bpw"]["tok_s"] == 38.0
+        assert sp["models"]["GLM-5.3-Flash-2.5bpw"]["streams"] == 1
+        assert sp["models"]["Qwen4-35B-A3B"]["tok_s"] == 62.0
+        assert sp["models"]["Qwen4-35B-A3B"]["streams"] == 3
+    finally:
+        _llm._llm_calls.clear()
+        _llm._reset_speed_samples()

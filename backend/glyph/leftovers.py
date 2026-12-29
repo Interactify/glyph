@@ -96,6 +96,24 @@ def left_running(mark: str, *, skip_pgids: frozenset[int] | set[int] = frozenset
     return found
 
 
+def all_marked(*, skip_pgids: frozenset[int] | set[int] = frozenset(),
+               skip_pids: frozenset[int] | set[int] = frozenset()) -> list[dict]:
+    """Every live process of this user carrying ANY non-empty `GLYPH_RUN` mark (excluding Glyph's
+    own process/group and the given skip sets). Used on boot so processes that survived a crash or
+    hard shutdown are re-adopted into the Processes tab instead of becoming invisible."""
+    me = os.getpid()
+    my_pgid = os.getpgrp()
+    found = []
+    for pid, pgid, name in _processes():
+        if pid == me or pid in skip_pids or pgid == my_pgid or pgid in skip_pgids:
+            continue
+        env = environ(pid)
+        mark = env.get(MARK) if env else None
+        if mark:
+            found.append({"pid": pid, "pgid": pgid, "name": name, "mark": mark})
+    return found
+
+
 def stop(pids: list[int], mark: str, *, grace: float = 3.0) -> dict[str, list[int]]:
     """Stop each pid that still carries `mark`: SIGTERM, then SIGKILL after `grace` seconds.
     `stopped` ended; `gone` had already ended; `kept` no longer carries the mark and was not

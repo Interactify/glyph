@@ -81,6 +81,29 @@ async def test_a_pixel_click_inside_the_latest_picture(rig):
     assert len(_actions(rig)) == 1
 
 
+async def test_expired_capture_rebinds_once_when_window_size_matches(rig):
+    tool = await _opened(rig)
+    await rig.call(tool, action="look")
+    rig.state.expired_captures.add("cap-1")
+    res = await rig.call(tool, action="click", x=5, y=5)
+    assert res["ok"] is True, res
+    clicks = [a for name, a in rig.state.calls if name == "click"]
+    assert len(clicks) == 2
+    assert clicks[0]["capture_id"] == "cap-1"
+    assert clicks[1]["capture_id"] == "cap-2"
+
+
+async def test_expired_capture_refuses_when_window_resized(rig):
+    tool = await _opened(rig)
+    await rig.call(tool, action="look")
+    rig.state.expired_captures.add("cap-1")
+    rig.state.screenshot_size_override = (800, 600)
+    res = await rig.call(tool, action="click", x=5, y=5)
+    assert res["ok"] is False and "window size changed" in res["error"]
+    clicks = [a for name, a in rig.state.calls if name == "click"]
+    assert len(clicks) == 1
+
+
 async def test_both_or_neither_target_is_refused(rig):
     tool = await _opened(rig)
     await rig.call(tool, action="look")

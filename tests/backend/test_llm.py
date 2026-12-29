@@ -340,3 +340,208 @@ def test_llm_queue_snapshot_running_first_then_clears():
     assert all("elapsed_ms" in c for c in snap)
     _llm._llm_clear("a"); _llm._llm_clear("b")
     assert _llm.llm_queue_snapshot() == []
+
+
+async def test_run_agent_preserves_reasoning_content_across_tool_calls():
+    """Interleaved thinking (DeepSeek / GLM-5 / Qwen spec): assistant messages with tool_calls
+    must carry `reasoning_content` back to the model on subsequent steps of the same user turn."""
+    from pydantic import BaseModel
+    from glyph.agent.llm import AssistantTurn, ToolCall
+    from glyph.agent.loop import run_agent
+    from glyph.tools.base import Tool, ToolRegistry
+
+    class _EchoArgs(BaseModel):
+        msg: str
+
+    class _EchoTool(Tool):
+        name = "echo"
+        description = "Echo back msg"
+        args_model = _EchoArgs
+
+        async def run(self, args):
+            return {"ok": True, "echo": args.msg}
+
+    seen_messages: list[list[dict]] = []
+
+    class _ReasoningLLM:
+        def __init__(self):
+            self.turns = [
+                AssistantTurn(
+                    content="",
+                    tool_calls=[ToolCall("tc1", "echo", '{"msg": "ping"}')],
+                    reasoning="Need to call echo first to inspect ping.",
+                ),
+                AssistantTurn(content="All done: ping.", tool_calls=[], reasoning="Got ping back."),
+            ]
+
+        async def complete(self, messages, tools, on_token=None, on_reasoning=None, should_stop=None, **kw):
+            seen_messages.append([dict(m) for m in messages])
+            return self.turns.pop(0)
+
+    await run_agent("test ping", _ReasoningLLM(), ToolRegistry([_EchoTool()]), lambda e: None)
+    assert len(seen_messages) == 2
+    assistant_with_tool = next(
+        m for m in seen_messages[1] if m.get("role") == "assistant" and m.get("tool_calls")
+    )
+    assert assistant_with_tool["reasoning_content"] == "Need to call echo first to inspect ping."
+
+
+def test_snapshot_after_run_clears_reasoning_content_for_next_user_turn():
+    """Completed-turn snapshots clear `reasoning_content` so a new user turn starts clean."""
+    from glyph.agent.carried import snapshot_after_run
+
+    transcript = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "first task"},
+        {
+            "role": "assistant",
+            "content": "",
+            "reasoning_content": "deep internal thoughts from turn 1",
+            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "shell", "arguments": "{}"}}],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+    ]
+    snap = snapshot_after_run(transcript, 0, None, "finished")
+    assert all("reasoning_content" not in m for m in snap["messages"])
+    assert any(m.get("tool_calls") for m in snap["messages"])
+
+
+def test_compact_run_messages_drops_old_reasoning_content_first():
+    """`_estimate_tokens` accounts for `reasoning_content`, and compaction strips old
+    `reasoning_content` before touching recent steps."""
+    from glyph.agent.loop import _compact_run_messages, _estimate_tokens
+
+    old_reasoning = "x" * 8000
+    recent_reasoning = "y" * 400
+    msgs = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "do work"},
+        {
+            "role": "assistant", "content": "", "reasoning_content": old_reasoning,
+            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "shell", "arguments": "{}"}}],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+        {
+            "role": "assistant", "content": "", "reasoning_content": recent_reasoning,
+            "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "shell", "arguments": "{}"}}],
+        },
+        {"role": "tool", "tool_call_id": "c2", "content": "ok"},
+    ]
+    before = _estimate_tokens(msgs)
+    assert before >= 2000  # includes old_reasoning (8000 / 4)
+
+    trimmed = _compact_run_messages(msgs, limit=2500, keep_recent=2, engage_at=0.75, depth=0.35)
+    assert trimmed is True
+    assert "reasoning_content" not in msgs[2]
+    assert msgs[4]["reasoning_content"] == recent_reasoning
+
+
+async def test_llm_client_strips_reasoning_content_when_server_rejects_it():
+    """If a provider explicitly rejects `reasoning_content` in `messages` with 400/422,
+    OllamaClient strips it, retries, and remembers for that server."""
+    from types import SimpleNamespace
+    import glyph.agent.llm as _llm
+
+    _llm._reset_effort_support()
+    c = _llm.OllamaClient("m", base_url="http://strict-server.local/v1")
+    sent_payloads: list[list[dict]] = []
+
+    async def fake_create(**kw):
+        sent_payloads.append([dict(m) for m in kw["messages"]])
+        if any("reasoning_content" in m for m in kw["messages"]):
+            raise RuntimeError("Error code: 400 - invalid field 'reasoning_content' in messages")
+        return _fake_stream([FakeChunk(FakeDelta(content="ok"))])
+
+    c._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create)))
+    msgs = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "", "reasoning_content": "thinking...", "tool_calls": []},
+        {"role": "tool", "tool_call_id": "1", "content": "res"},
+    ]
+    turn1 = await c.complete(msgs, [])
+    assert turn1.content == "ok"
+    assert len(sent_payloads) == 2
+    assert "reasoning_content" in sent_payloads[0][1]
+    assert "reasoning_content" not in sent_payloads[1][1]
+
+    # Second call remembers the server's rejection and strips upfront (1 attempt, no 400)
+    turn2 = await c.complete(msgs, [])
+    assert turn2.content == "ok"
+    assert len(sent_payloads) == 3
+    assert "reasoning_content" not in sent_payloads[2][1]
+
+
+async def test_slipstream_held_tokens_chunk_does_not_raise_name_error():
+    """Regression: Slipstream sends `slipstream.held_tokens` heartbeat chunks before visible text;
+    recording `first_token_at` must not fail with `name 't0' is not defined`."""
+    from types import SimpleNamespace
+    import glyph.agent.llm as _llm
+
+    held_chunk = SimpleNamespace(choices=[], usage=None, slipstream={"held_tokens": 12})
+    text_chunk = FakeChunk(FakeDelta(content="hello"))
+    c = _llm.OllamaClient("m", base_url="http://slipstream.local/v1")
+
+    async def fake_create(**kw):
+        return _fake_stream([held_chunk, text_chunk])
+
+    c._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create)))
+    turn = await c.complete([{"role": "user", "content": "hi"}], [])
+    assert turn.content == "hello"
+    assert turn.first_token_at is not None
+
+
+async def test_text_only_model_strips_image_url_parts_while_vision_model_keeps_them():
+    """Models advertising `vision: false` on `/v1/models` (e.g. Muse-Glimmer, Inkling) must have
+    `image_url` parts replaced with a text note before hitting the wire, while vision-capable (and
+    unadvertised) models receive the image parts unchanged."""
+    from types import SimpleNamespace
+    from glyph import model_servers
+    import glyph.agent.llm as _llm
+
+    base = "http://slipstream-vision:8080/v1"
+    srv = model_servers.ModelServer("slip", "Slip", base, "", 4)
+    # Populate cache via _chat_models (same path as /v1/models)
+    listed = model_servers._chat_models(srv, {"data": [
+        {"id": "Muse-Glimmer-1.5-30B", "kind": "llm", "vision": False, "capabilities": ["completion", "tools", "thinking"]},
+        {"id": "GLM-5.3-Flash-2.5bpw", "kind": "llm", "vision": True, "capabilities": ["completion", "tools", "thinking", "vision"]},
+    ]})
+    assert [m.vision for m in listed] == [False, True]
+    assert model_servers.model_supports_vision(base, "Muse-Glimmer-1.5-30B") is False
+    assert model_servers.model_supports_vision(base, "GLM-5.3-Flash-2.5bpw") is True
+
+    img_msg = {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "Inspect this screenshot"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        ],
+    }
+
+    sent_muse: list[list[dict]] = []
+    sent_glm: list[list[dict]] = []
+
+    async def fake_muse(**kw):
+        sent_muse.append(kw["messages"])
+        return _fake_stream([FakeChunk(FakeDelta(content="ok"))])
+
+    async def fake_glm(**kw):
+        sent_glm.append(kw["messages"])
+        return _fake_stream([FakeChunk(FakeDelta(content="ok"))])
+
+    try:
+        c_muse = _llm.OllamaClient("Muse-Glimmer-1.5-30B", base_url=base)
+        c_muse._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_muse)))
+        await c_muse.complete([img_msg], [])
+
+        c_glm = _llm.OllamaClient("GLM-5.3-Flash-2.5bpw", base_url=base)
+        c_glm._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_glm)))
+        await c_glm.complete([img_msg], [])
+
+        muse_parts = sent_muse[0][0]["content"]
+        assert all(p.get("type") == "text" for p in muse_parts)
+        assert any("does not support vision" in p.get("text", "") for p in muse_parts)
+        # Caller's original message was not mutated, and GLM received the image untouched.
+        glm_parts = sent_glm[0][0]["content"]
+        assert any(p.get("type") == "image_url" for p in glm_parts)
+    finally:
+        model_servers.reset_chat_listing()

@@ -3,6 +3,7 @@ import type { Message } from '../store/sessionState'
 import type { Burst, WorkFold } from '../lib/workFold'
 import { fmtDuration } from '../lib/time'
 import { toolIcon } from '../lib/toolIcon'
+import { parseCompletedFileWrite } from '../lib/streamFileWrite'
 import { Icon } from './Icon'
 import { wasOpened } from './ToolAction'
 
@@ -29,11 +30,20 @@ function Line({ open, onToggle, icon, children }: {
 const Failed = ({ n }: { n: number }) =>
   n > 0 ? <span className="text-[var(--danger)]"> · {n} failed</span> : null
 
-export function BurstLine({ b, renderRow }: { b: Burst; renderRow: RenderRow }) {
+export function BurstLine({ b, renderRow, keepFileWrites = false }: {
+  b: Burst; renderRow: RenderRow
+  /** In an active (unanswered) turn, keep finished file writes/edits visible as 1-line receipts
+   *  under the burst header so a file that just finished streaming does not vanish into the fold. */
+  keepFileWrites?: boolean
+}) {
   // Open from the start when it holds a step the person has open: a lone step they were reading
   // becomes a burst the moment the next one starts, and must not fold away under them.
   const [open, setOpen] = useState(() => b.rows.some((m) => wasOpened(m.refId, m.at)))
-  const shown = b.rows.filter((m) => m.status === 'running' || wasOpened(m.refId, m.at))
+  const shown = b.rows.filter(
+    (m) => m.status === 'running'
+      || wasOpened(m.refId, m.at)
+      || (keepFileWrites && parseCompletedFileWrite(m.tool || '', m.args) !== null),
+  )
   const named = b.counts.map(([t, n]) => `${t} ${n}`).join(' · ')
   const ms = b.ms != null ? ` · ${fmtDuration(b.ms)}` : ''
   return (

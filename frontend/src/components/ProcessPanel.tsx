@@ -30,12 +30,19 @@ function ts(s: string | null) {
   return s ? s.slice(0, 19).replace('T', ' ') : ''
 }
 
+export function formatMem(bytes?: number | null): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes <= 0) return ''
+  const mb = bytes / (1024 * 1024)
+  if (mb < 1) return '<1 MB'
+  if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`
+  return `${Math.round(mb)} MB`
+}
+
 // Glyph owns only what Glyph started. Every row here was in fact inserted by Glyph itself
-// (local Bash-tool processes, or tmux/compose services from a project's dev environment) — but
-// the Stop button still gates on `kind` rather than showing unconditionally, so a kind Glyph
-// doesn't recognize as its own (a future "foreign" row) never offers to stop something it can't
-// actually own the lifecycle of.
-const STOPPABLE_KINDS = new Set(['local', 'tmux', 'compose'])
+// (local Bash-tool processes, tmux/compose services from a project's dev environment, or
+// Glyph's own browser Docker containers) — the Stop button still gates on `kind` rather than
+// showing unconditionally, so an unrecognized kind never offers to stop something Glyph can't own.
+const STOPPABLE_KINDS = new Set(['local', 'tmux', 'compose', 'container'])
 
 // A tmux/compose row is one *service* inside a project's dev environment, but the unit
 // `stop_environment` operates on is the whole tmux session — there's no per-service stop.
@@ -46,6 +53,9 @@ const STOPPABLE_KINDS = new Set(['local', 'tmux', 'compose'])
 const ENVIRONMENT_KINDS = new Set(['tmux', 'compose'])
 
 function Row({ p, children }: { p: ProcRecord; children?: ReactNode }) {
+  const mem = p.status === 'running' ? formatMem(p.rss_bytes) : ''
+  const cpu = p.status === 'running' && p.cpu_percent != null && p.cpu_percent >= 0.1
+    ? `${p.cpu_percent.toFixed(1)}% CPU` : ''
   return (
     <div data-proc-row={p.id} className={`${CARD_ROW} px-3 py-2 text-[13px]`}>
       <div className="flex items-start gap-2">
@@ -53,9 +63,13 @@ function Row({ p, children }: { p: ProcRecord; children?: ReactNode }) {
           <div className="font-mono text-[var(--accent-2)] truncate">
             {p.command}
             <span className="eyebrow ml-2">{p.kind}</span>
+            {mem && <span className="sys ml-2 text-[11px] text-[var(--muted)]">{mem}</span>}
+            {cpu && <span className="sys ml-1.5 text-[11px] text-[var(--faint)]">{cpu}</span>}
           </div>
           <div className="sys text-[10px] text-[var(--faint)] mt-0.5">
-            {p.cwd || '—'} · pid {p.pid ?? '—'} · start {ts(p.started_at)}
+            {p.cwd || '—'}
+            {p.pid != null && ` · pid ${p.pid}`}
+            {p.started_at && ` · start ${ts(p.started_at)}`}
             {p.ended_at && ` · end ${ts(p.ended_at)}`}
             {p.status !== 'running' && ` · ${p.status}${p.exit_code != null ? ` (${p.exit_code})` : ''}`}
           </div>
@@ -106,6 +120,8 @@ export function ProcessPanel() {
     finally { setBusy(null) }
   }
   const stoppable = running.filter((p) => STOPPABLE_KINDS.has(p.kind))
+  const totalRss = running.reduce((acc, p) => acc + (p.rss_bytes && p.rss_bytes > 0 ? p.rss_bytes : 0), 0)
+  const totalMem = formatMem(totalRss)
   const stopAll = async () => {
     setBusy('__all__')
     try {
@@ -130,12 +146,20 @@ export function ProcessPanel() {
       <div className="p-4 space-y-6">
         <section>
           <div className="mb-2 flex items-center justify-between gap-2">
-            <SectionHeader as="h2">Running now</SectionHeader>
-            {stoppable.length > 1 && (
-              <Button variant="danger" size="sm" disabled={busy !== null} onClick={() => void stopAll()}>
-                {busy === '__all__' ? 'stopping…' : `Stop all (${stoppable.length})`}
+            <div className="flex items-center gap-2">
+              <SectionHeader as="h2">Running now</SectionHeader>
+              {totalMem && <span className="sys text-[11px] text-[var(--muted)]">{totalMem} total</span>}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => void useProcesses.getState().load()}>
+                Refresh
               </Button>
-            )}
+              {stoppable.length > 1 && (
+                <Button variant="danger" size="sm" disabled={busy !== null} onClick={() => void stopAll()}>
+                  {busy === '__all__' ? 'stopping…' : `Stop all (${stoppable.length})`}
+                </Button>
+              )}
+            </div>
           </div>
           {running.length === 0 ? (
             <div className="text-[var(--faint)] text-xs">No running processes.</div>
@@ -151,7 +175,7 @@ export function ProcessPanel() {
                   ) : STOPPABLE_KINDS.has(p.kind) && (
                     <Button variant="danger" className="shrink-0"
                       disabled={busy === p.id} onClick={() => stop(p.id)}>
-                      {busy === p.id ? 'stopping…' : 'Stop'}
+                      {busy === p.id ? 'stopping…' : p.kind === 'container' ? 'Stop container' : 'Stop'}
                     </Button>
                   )}
                 </Row>

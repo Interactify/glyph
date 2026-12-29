@@ -117,6 +117,14 @@ def verify_rejected_text(feedback: str) -> str:
             "\nFix them and finish again.")
 
 
+def plan_continue_text(milestone_id: str, milestone_title: str) -> str:
+    return (f"The approved Living Plan still has unfinished milestones and pause between "
+            f"milestones is OFF. Do not pause to ask for confirmation — continue immediately with "
+            f"milestone `{milestone_id}` ({milestone_title}). If you are genuinely blocked on "
+            f"missing credentials or a decision only the user can make, state the exact blocker "
+            f"clearly; otherwise start executing `{milestone_id}` now.")
+
+
 REPEAT_SOFT = (
     "You have run this same call a few times. If that is a re-check after a change, that is "
     "fine; if not, stop, or change approach.")
@@ -309,6 +317,16 @@ _ENTRIES: tuple[Behaviour, ...] = (
         avoid_when="When there is no independent verifier (sub-agents) — then the run's own "
                    "report is the answer.",
         test=_LOOP_TESTS + "test_verifier_gates_surfacing_and_loops_on_rejection"),
+    Behaviour(
+        name="plan_continue", hook="before_final_answer", bundles=_BOTH,
+        dynamic=True,
+        text=plan_continue_text("{milestone_id}", "{milestone_title}"),
+        purpose="An approved Living Plan with pause_between_milestones OFF stopped after finishing "
+                "one milestone and politely asked whether to start the next instead of continuing.",
+        avoid_when="When pause_between_milestones is ON, when all milestones are done, or after "
+                   "already nudging once on the same unchanged milestone so a real blocker stops.",
+        test="tests/backend/test_living_plan.py::"
+             "test_living_plan_auto_continues_across_milestones_when_pause_is_off"),
     Behaviour(
         name="repeat_soft", hook="after_tool_result", bundles=frozenset({"large"}),
         text=REPEAT_SOFT,

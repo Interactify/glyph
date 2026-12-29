@@ -10,6 +10,9 @@ import {
   actionLabel, actionView, browserAction, displayToolName, foldedLine, SHOWN_CHARS,
   type ActionStatus, type Block, type Note,
 } from '../lib/actionView'
+import { langFromPath, parseCompletedFileWrite } from '../lib/streamFileWrite'
+import { fmtBytes } from '../lib/fileCockpit'
+import { FileCodeView } from './FileWriteView'
 
 export const fmtMs = (ms?: number) => (ms == null ? '' : ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`)
 
@@ -108,17 +111,30 @@ function Clip({ sessionId, toolId }: { sessionId: string; toolId: string }) {
   )
 }
 
+const REPLACED_FILE_BLOCKS = new Set([
+  'write — file', 'append — file', 'edit — file', 'File',
+  'Content written', 'Content appended', 'Replaced', 'With',
+])
+
 /** Everything one action asked for and got back — the same view wherever an action is listed. */
 export function ActionDetail({ action, sessionId, withClip = true }: { action: ToolActionData; sessionId?: string | null; withClip?: boolean }) {
   const view = useMemo(
     () => actionView({ tool: action.tool, args: action.args, result: action.result ?? undefined,
                        status: action.status, summary: action.summary }),
     [action.tool, action.args, action.result, action.status, action.summary])
+  const fileWrite = useMemo(
+    () => parseCompletedFileWrite(action.tool, action.args),
+    [action.tool, action.args])
+  const blocks = useMemo(
+    () => (fileWrite ? view.blocks.filter((b) => !REPLACED_FILE_BLOCKS.has(b.label)) : view.blocks),
+    [fileWrite, view.blocks])
+  const { badge } = useMemo(() => langFromPath(fileWrite?.path ?? ''), [fileWrite?.path])
   const [raw, setRaw] = useState(false)
   const rawResult = useMemo(() => {
     if (!raw || !action.result) return ''
     try { return JSON.stringify(action.result, null, 2) } catch { return String(action.result) }
   }, [raw, action.result])
+  const copyText = fileWrite ? (fileWrite.kind === 'edit' ? fileWrite.replace || fileWrite.find : fileWrite.content) : ''
   return (
     <div className="mt-1 space-y-1.5 min-w-0" data-action-detail="">
       {view.notes.length > 0 && (
@@ -128,7 +144,34 @@ export function ActionDetail({ action, sessionId, withClip = true }: { action: T
           ))}
         </div>
       )}
-      {view.blocks.map((b, i) => <DetailBlock key={`${b.label}-${i}`} block={b} />)}
+      {fileWrite && (
+        <div className="min-w-0 border border-[var(--border)] bg-[var(--panel)] overflow-hidden" data-file-detail={fileWrite.kind}>
+          <div className="flex items-center gap-2 border-b border-[var(--border)] px-2.5 py-1 text-[11px] min-w-0">
+            <Icon name="file" size={11} className="shrink-0 text-[var(--faint)]" />
+            <span className="font-mono truncate text-[var(--text)] flex-1 min-w-0" title={fileWrite.path}>
+              {fileWrite.path || '(unnamed file)'}
+            </span>
+            {badge && (
+              <span className="sys shrink-0 border border-[var(--border)] px-1 py-0.25 text-[9.5px] text-[var(--faint)]">
+                {badge}
+              </span>
+            )}
+            <span className="sys shrink-0 text-[10px] text-[var(--faint)]">
+              {fileWrite.kind === 'edit' ? (
+                <span className="inline-flex items-center gap-1">
+                  {fileWrite.addedLines > 0 && <span style={{ color: 'var(--success)' }}>+{fileWrite.addedLines}</span>}
+                  {fileWrite.removedLines > 0 && <span style={{ color: 'var(--danger)' }}>-{fileWrite.removedLines}</span>}
+                </span>
+              ) : (
+                `${fileWrite.lines} ${fileWrite.lines === 1 ? 'line' : 'lines'} · ${fmtBytes(fileWrite.bytes)}`
+              )}
+            </span>
+            {copyText && <CopyBtn text={copyText} title="Copy file content" />}
+          </div>
+          <FileCodeView file={fileWrite} live={action.status === 'running'} />
+        </div>
+      )}
+      {blocks.map((b, i) => <DetailBlock key={`${b.label}-${i}`} block={b} />)}
       {/* hasVideo only: an ok render can have no session copy (outside a run, or the copy failed),
           and a player built from ok alone showed a broken video. Every surface carries the flag. */}
       {withClip && sessionId && action.id && action.hasVideo && (
@@ -209,6 +252,8 @@ export const ToolActionRow = memo(function ToolActionRow({
   const host = action.tool === 'shell' ? sshHost(action.args || undefined) : null
   const label = useMemo(() => actionLabel(action.tool, action.args, action.summary),
                         [action.tool, action.args, action.summary])
+  const fileWrite = useMemo(() => parseCompletedFileWrite(action.tool, action.args),
+                            [action.tool, action.args])
   const canOpen = !!(action.args && action.args !== '{}') || !!action.result || status === 'running' || status === 'stopped'
   const { main, ending } = foldedLine(label, action.args)
   const running = status === 'running'
@@ -238,6 +283,12 @@ export const ToolActionRow = memo(function ToolActionRow({
         )}
         {subAction && <span className="text-[var(--accent)] shrink-0">{subAction}</span>}
         <span className="text-[var(--muted)] flex-1 truncate min-w-0">{main}</span>
+        {fileWrite && status !== 'error' && (fileWrite.addedLines > 0 || fileWrite.removedLines > 0) && (
+          <span className="sys shrink-0 inline-flex items-center gap-1 text-[10.5px]">
+            {fileWrite.addedLines > 0 && <span style={{ color: 'var(--success)' }}>+{fileWrite.addedLines}</span>}
+            {fileWrite.removedLines > 0 && <span style={{ color: 'var(--danger)' }}>-{fileWrite.removedLines}</span>}
+          </span>
+        )}
         {ending && <span className="shrink-0 max-w-[40%] truncate text-[var(--faint)]">{ending}</span>}
         {running && action.progress && (
           <span className="sys shrink-0 text-[var(--faint)]">{action.progress}</span>

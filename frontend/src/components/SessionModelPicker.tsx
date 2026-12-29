@@ -1,11 +1,15 @@
 import { useEffect, useState } from 'react'
-import { useSessionModel, useSessionWorkerModel } from '../store/sessions'
+import { useSessionModel, useSessionWorkerEffort, useSessionWorkerModel, useSessions } from '../store/sessions'
+import { useSettings } from '../store/settings'
 import { canModelsCoexist, useRouterStatus } from '../store/routerStatus'
+import { effortLevelsFor } from '../lib/effort'
+import { api } from '../lib/api'
 import {
   WORKER_SAME,
   chooseModel,
   chooseWorkerModel,
   compactContext,
+  effortsForModel,
   findModel,
   modelIdOf,
   useChatModels,
@@ -192,6 +196,10 @@ export function SessionModelPicker({ sessionId, running }: { sessionId: string; 
 export function SessionWorkerPicker({ sessionId }: { sessionId: string }) {
   const mainModel = useSessionModel(sessionId)
   const workerModel = useSessionWorkerModel(sessionId)
+  const workerEffort = useSessionWorkerEffort(sessionId)
+  const globalWorkerEffort = useSettings(
+    (s) => s.settings.role_reasoning_effort?.execution ?? s.settings.worker_reasoning_effort ?? ''
+  )
   const listing = useChatModels((s) => s.listing)
   const routerByServer = useRouterStatus((s) => s.byServer)
   const [open, setOpen] = useState(false)
@@ -233,6 +241,16 @@ export function SessionWorkerPicker({ sessionId }: { sessionId: string }) {
     await chooseWorkerModel(sessionId, ref, targetNodes)
   }
 
+  const pickEffort = async (level: string) => {
+    const res = await api.setSessionWorkerEffort(sessionId, level)
+    if (res.ok) {
+      useSessions.getState().setFlags(sessionId, { worker_reasoning_effort: level })
+    }
+  }
+
+  const effectiveWorkerEffort = workerEffort || globalWorkerEffort
+  const workerEffortOptions = effortLevelsFor(effortsForModel(listing, effectiveWorkerRef), workerEffort)
+
   return (
     <span className="relative inline-flex items-center gap-1">
       <button
@@ -255,6 +273,11 @@ export function SessionWorkerPicker({ sessionId }: { sessionId: string }) {
       >
         <span className="text-[var(--faint)]">worker:</span>
         <span className="truncate">{label}</span>
+        {effectiveWorkerEffort && (
+          <span data-testid="worker-effort-badge" className="shrink-0 text-[10px] text-[var(--faint)]">
+            · {effectiveWorkerEffort}
+          </span>
+        )}
         {coexist === false && <span aria-hidden="true" data-testid="worker-coexist-warn">!</span>}
         <span aria-hidden="true" className="shrink-0 text-[var(--faint)]">▾</span>
       </button>
@@ -272,6 +295,32 @@ export function SessionWorkerPicker({ sessionId }: { sessionId: string }) {
                 {mainPlain} and {workerPlain} cannot run simultaneously on this cluster — models will swap.
               </div>
             )}
+            <div className="mb-1.5 border-b border-[var(--border-soft)] pb-1.5">
+              <div className="px-2 pb-1 text-[10px] uppercase tracking-wide text-[var(--faint)]">
+                Worker thinking{!workerEffort && globalWorkerEffort ? ` (Settings: ${globalWorkerEffort})` : ''}
+              </div>
+              <div className="flex flex-wrap gap-1 px-1.5" role="group" aria-label="Worker thinking depth">
+                {['', ...workerEffortOptions].map((lvl) => {
+                  const active = workerEffort === lvl
+                  return (
+                    <button
+                      key={lvl || 'inherit'}
+                      type="button"
+                      data-testid={`worker-effort-${lvl || 'inherit'}`}
+                      aria-pressed={active}
+                      onClick={() => void pickEffort(lvl)}
+                      className={`g-press border px-1.5 py-0.5 text-[11px] ${
+                        active
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'border-[var(--border-soft)] text-[var(--muted)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      {lvl || 'inherit'}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
             <button
               type="button" role="option" aria-selected={!workerModel}
               onClick={() => void pick('')}

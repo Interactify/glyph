@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useSessionState, EMPTY_SLICE, type ActivityRow, type Message, type SubagentNow } from '../store/sessionState'
 import { describeStep } from '../lib/describeStep'
+import { describeStreamingWrite } from '../lib/streamFileWrite'
 import { fmtDuration } from '../lib/time'
 import { Icon } from './Icon'
 
@@ -50,6 +51,7 @@ function subNow(m: Message, now: SubagentNow | undefined, activity: readonly Act
     const step = activity.find((r) => r.id === now.stepId)
     return step ? describeStep(step) : 'starting a step…'
   }
+  if (now?.kind === 'writing') return now.text
   if (now?.kind === 'thinking') return `thinking · ${thoughtTail(now.text)}`
   return 'working…'
 }
@@ -60,6 +62,8 @@ export function stripRows(input: {
    *  resets runStartedAt, and the main row's time must not drop back to 0s on each */
   workingSince?: number
   messages: readonly Message[]; activity: readonly ActivityRow[]; draft: string; reasoningDraft: string
+  /** When the main run is currently streaming a file write/edit tool call, its one-line status. */
+  streamingWriteNow?: string
   subagentNow?: Record<string, SubagentNow>
 }): StripRow[] {
   const subs = input.messages.filter(working)
@@ -75,6 +79,7 @@ export function stripRows(input: {
     const held = input.heldLine !== null
     const now = held ? input.heldLine!
       : step ? describeStep(step)
+      : input.streamingWriteNow ? input.streamingWriteNow
       : input.reasoningDraft ? 'thinking…'
       : input.draft ? 'writing…'
       : n > 0 ? `waiting for ${n} sub-agent${n > 1 ? 's' : ''}`
@@ -121,17 +126,21 @@ export function RunningNow({ sessionId, heldLine = null, openId, onToggle, onMai
 }) {
   const s = useSessionState(useShallow((st) => {
     const x = (sessionId ? st.slices[sessionId] : undefined) ?? EMPTY_SLICE
+    const lastSw = x.streamingWrites?.length ? [...x.streamingWrites].reverse().find((d) => d.parsed) : undefined
     // Whether it is writing or thinking, not the text: a token must not re-render the strip.
     return { running: x.running, model: x.model, runStartedAt: x.runStartedAt, workingSince: x.workingSince, messages: x.messages,
-             activity: x.activity, writing: !!x.draft, thinking: !!x.reasoningDraft, subagentNow: x.subagentNow }
+             activity: x.activity, writing: !!x.draft, thinking: !!x.reasoningDraft,
+             streamingWriteNow: lastSw?.parsed ? describeStreamingWrite(lastSw.parsed) : '',
+             subagentNow: x.subagentNow }
   }))
   // The sub-agents still at work, found once per change of the conversation — not on every token a
   // sub-agent streams, which is what re-renders the strip (its now-text is that token's thought).
   const stillWorking = useMemo(() => s.messages.filter(working), [s.messages])
   const rows = useMemo(() => stripRows({
     running: s.running, model: s.model, runStartedAt: s.runStartedAt, workingSince: s.workingSince, heldLine, messages: stillWorking,
-    activity: s.activity, draft: s.writing ? '.' : '', reasoningDraft: s.thinking ? '.' : '', subagentNow: s.subagentNow,
-  }), [s.running, s.model, s.runStartedAt, s.workingSince, s.activity, s.writing, s.thinking, s.subagentNow, stillWorking, heldLine])
+    activity: s.activity, draft: s.writing ? '.' : '', reasoningDraft: s.thinking ? '.' : '',
+    streamingWriteNow: s.streamingWriteNow, subagentNow: s.subagentNow,
+  }), [s.running, s.model, s.runStartedAt, s.workingSince, s.activity, s.writing, s.thinking, s.streamingWriteNow, s.subagentNow, stillWorking, heldLine])
   const now = useNow(rows.length > 0)
   const openM = openId ? s.messages.find((m) => m.role === 'subagent' && m.refId === openId) : undefined
   const openLabel = openM ? subLabel(openM) : ''

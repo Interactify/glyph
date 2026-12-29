@@ -295,3 +295,116 @@ async def test_a_chat_run_reads_its_ending_on_a_separate_client_with_thinking_of
     assert len(asked) == 1 and asked[0] is not seen["run_llm"]
     assert asked[0].effort == "off"
     assert seen["run_llm"].effort == "high"          # the run itself keeps the project's effort
+
+
+async def test_worker_reasoning_effort_overrides_orchestrator_effort(tmp_path, db, monkeypatch):
+    """A high-reasoning orchestrator can dispatch low-reasoning delegated workers via
+    global `worker_reasoning_effort` or per-session `sessions.worker_reasoning_effort`."""
+    from glyph.agent import engine as engine_mod
+    from glyph.agent.engine import Engine
+    from glyph.builtin.tools import DelegateTool
+    from glyph.knowledge.store import KnowledgeStore
+    from glyph.tools.base import ToolRegistry
+
+    class _FakeLLM(_Client):
+        def __init__(self, model=None):
+            super().__init__()
+            self.model = model or "main"
+
+        async def chat(self, *a, **kw):
+            return AssistantTurn(content="ok", tool_calls=[])
+
+    def factory(model=None):
+        return _FakeLLM(model)
+
+    observed = {}
+
+    async def fake_run_task(task, llm, registry, store, emit, **kw):
+        observed["main_effort"] = llm.effort
+        dtool = registry.get("delegate")
+        await dtool.runner("do subtask", "implement")
+        return []
+
+    async def fake_run_agent(task, llm, registry, emit, **kw):
+        observed["worker_effort"] = llm.effort
+        return []
+
+    monkeypatch.setattr(engine_mod, "run_task", fake_run_task)
+    from glyph.agent import loop as loop_mod
+    monkeypatch.setattr(loop_mod, "run_agent", fake_run_agent)
+
+    await db.create_project("p1", "P")
+    await db.set_project_reasoning_effort("p1", "high")
+    await db.create_session("s1", "p1", "one")
+    await db.set_session_worker_reasoning_effort("s1", "low")
+
+    engine = Engine(
+        db=db, llm_factory=factory,
+        registry_factory=lambda store=None, disabled=None: ToolRegistry([DelegateTool()]),
+        store_factory=lambda pid: KnowledgeStore(str(tmp_path / "g"), str(tmp_path / f"p_{pid}")),
+        broadcast=lambda b: None,
+        llm_settings={"execution_model": "worker-qwen", "worker_reasoning_effort": "medium"},
+    )
+    engine.start()
+    await engine.enqueue("s1", "p1", "orchestrate")
+    await engine.resume()
+    await engine.queue_idle()
+
+    assert observed["main_effort"] == "high"
+    assert observed["worker_effort"] == "low"        # session override beats global 'medium' & parent 'high'
+
+    # Clearing session override falls back to global worker_reasoning_effort ('medium')
+    observed.clear()
+    await db.set_session_worker_reasoning_effort("s1", "")
+    await engine.enqueue("s1", "p1", "orchestrate 2")
+    await engine.queue_idle()
+
+    assert observed["main_effort"] == "high"
+    assert observed["worker_effort"] == "medium"
+
+
+async def test_role_reasoning_effort_resolves_all_five_roles(tmp_path, db):
+    """Per-role effort resolves independently for decomposition, verification, execution,
+    utility (defaults to off), and escalation (never inherits execution's low)."""
+    from glyph.agent.effort import normalize_role_efforts
+    from glyph.agent.engine import Engine
+    from glyph.knowledge.store import KnowledgeStore
+    from glyph.tools.base import ToolRegistry
+
+    assert normalize_role_efforts({
+        "execution": "LOW",
+        "escalation": "high",
+        "verification": "medium",
+        "decomposition": "off",
+        "utility": "low",
+        "bogus": "high",
+    }) == {
+        "decomposition": "off",
+        "verification": "medium",
+        "execution": "low",
+        "utility": "low",
+        "escalation": "high",
+    }
+
+    eng = Engine(
+        db=db, llm_factory=lambda m=None: _Client(),
+        registry_factory=lambda store=None, disabled=None: ToolRegistry([]),
+        store_factory=lambda pid: KnowledgeStore(str(tmp_path / "g"), str(tmp_path / f"p_{pid}")),
+        broadcast=lambda b: None,
+        llm_settings={"role_reasoning_effort": {
+            "execution": "low",
+            "escalation": "high",
+            "verification": "medium",
+            "decomposition": "high",
+        }},
+    )
+    assert eng._role_effort("execution", "medium") == "low"
+    assert eng._role_effort("execution", "medium", session_override="off") == "off"
+    assert eng._role_effort("escalation", "medium") == "high"
+    assert eng._role_effort("verification", "low") == "medium"
+    assert eng._role_effort("decomposition", "low") == "high"
+    assert eng._role_effort("utility", "off") == "off"
+
+    # When utility is explicitly configured, it overrides its default "off"
+    eng._llm_settings["role_reasoning_effort"]["utility"] = "low"
+    assert eng._role_effort("utility", "off") == "low"

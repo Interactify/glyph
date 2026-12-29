@@ -72,11 +72,57 @@ def _is_effort_rejection(exc: Exception) -> bool:
 _effort_support: dict[str, bool] = {}
 
 
+#: Whether a server accepts `reasoning_content` on assistant messages in `messages` (interleaved
+#: thinking across tool calls, per DeepSeek / GLM-5 / Qwen spec). Default True; flipped to False
+#: only if a server explicitly rejects the field with a 400/422 error naming it.
+_reasoning_content_support: dict[str, bool] = {}
+
+
+def _is_reasoning_content_rejection(exc: Exception) -> bool:
+    s = str(exc).lower()
+    client_error = "400" in s or "422" in s or "invalid" in s or "unknown" in s or "unsupported" in s \
+        or "extra" in s or "unrecognized" in s
+    return "reasoning_content" in s and client_error
+
+
+def _strip_reasoning_content(messages: list[dict]) -> list[dict]:
+    if not any(isinstance(m, dict) and "reasoning_content" in m for m in messages):
+        return messages
+    return [({k: v for k, v in m.items() if k != "reasoning_content"}
+             if isinstance(m, dict) and "reasoning_content" in m else m)
+            for m in messages]
+
+
+def _strip_images_for_text_model(messages: list[dict]) -> list[dict]:
+    """Replace `image_url` parts with a plain text placeholder when sending to a model whose
+    server explicitly advertises `vision: false` (e.g. Muse-Glimmer, Inkling)."""
+    has_img = any(
+        isinstance(m, dict) and isinstance(m.get("content"), list)
+        and any(isinstance(p, dict) and p.get("type") == "image_url" for p in m["content"])
+        for m in messages
+    )
+    if not has_img:
+        return messages
+    out: list[dict] = []
+    for m in messages:
+        if isinstance(m, dict) and isinstance(m.get("content"), list):
+            parts = [
+                {"type": "text", "text": "[Image omitted: model does not support vision input]"}
+                if isinstance(p, dict) and p.get("type") == "image_url" else p
+                for p in m["content"]
+            ]
+            out.append({**m, "content": parts})
+        else:
+            out.append(m)
+    return out
+
+
 def _reset_effort_support() -> None:
     """Forget every learned rejection. For tests only — process-wide state would otherwise leak
     from one test to the next (autouse fixture in tests/backend/conftest.py)."""
     _effort_support.clear()
     _template_kwargs_support.clear()
+    _reasoning_content_support.clear()
 
 
 # How many reasoning chars to accumulate between loop-detector scans. See the stride comment in
@@ -172,21 +218,25 @@ def record_speed(server: str, model: str, tok_s: float, ttft_ms: int, streams: i
     _speed_latest[server] = model
 
 
-def record_write(server: str, *, start: float, end: float, tokens: int) -> None:
+def record_write(server: str, *, start: float, end: float, tokens: int, model: str = "") -> None:
     """One call's writing stretch on `server`: `tokens` written from `start` to `end` (monotonic)."""
     if end > start and tokens > 0:
         _writes.setdefault(server, deque(maxlen=400)).append(
-            {"start": start, "end": end, "tokens": tokens})
+            {"start": start, "end": end, "tokens": tokens, "model": model})
 
 
-def llm_speed_total(server: str) -> Optional[float]:
-    """Tokens per second `server` wrote in the last minute, across every stream: each call's tokens
-    (a call straddling the minute's start counts its share) over the time at least one call was
-    writing — an idle gap is not writing time. None when nothing was written in that minute."""
+def llm_speed_total(server: str, model: str = "") -> Optional[float]:
+    """Tokens per second `server` (or `model` on `server`) wrote in the last minute, across every
+    stream: each call's tokens (a call straddling the minute's start counts its share) over the
+    time at least one call was writing — an idle gap is not writing time. None when nothing was
+    written in that minute."""
     now = _now()
     lo = now - _TOTAL_WINDOW_S
+    want = model.lower() if model else ""
     spans, tokens = [], 0.0
     for w in list(_writes.get(server) or ()):
+        if want and str(w.get("model") or "").lower() != want:
+            continue
         a, b = max(w["start"], lo), min(w["end"], now)
         if b <= a:
             continue
@@ -222,8 +272,10 @@ def _estimate_live_tokens(server: str, model: str, chunks: int, chars: int) -> f
     return max(float(chunks), chars / _DEFAULT_CHARS_PER_TOKEN)
 
 
-def _record_live_delta(cid: str, now: float, text: str) -> None:
-    """Track live writing deltas on an in-flight call and push a throttled speed update."""
+def _record_live_delta(cid: str, now: float, text: str, exact_tokens: float = 0.0) -> None:
+    """Track live writing deltas on an in-flight call and push a throttled speed update.
+    `exact_tokens` carries server-reported held-back tokens (e.g. Slipstream buffering a tool call)
+    so multi-stream live throughput stays accurate even while tool calls are held back."""
     if not cid:
         return
     entry = _llm_calls.get(cid)
@@ -234,10 +286,13 @@ def _record_live_delta(cid: str, now: float, text: str) -> None:
         entry["last_delta_at"] = now
         entry["live_ticks"] = deque()
         entry["live_chars"] = 0
-        return
+        if exact_tokens <= 0:
+            return
+        # Back-date start slightly when the very first live event is a 1s held-token heartbeat
+        entry["write_start"] = now - 1.0
     n_chars = len(text or "")
     ticks = entry.setdefault("live_ticks", deque())
-    ticks.append((now, n_chars))
+    ticks.append((now, n_chars, float(exact_tokens)))
     entry["live_chars"] = entry.get("live_chars", 0) + n_chars
     entry["last_delta_at"] = now
     lo = now - _LIVE_WINDOW_S
@@ -255,15 +310,19 @@ def _record_live_delta(cid: str, now: float, text: str) -> None:
                 pass
 
 
-def llm_live_speed(server: str) -> Optional[tuple[float, int, str]]:
-    """Combined live writing speed (tok/s) across every stream actively writing on `server` right
-    now, how many streams are writing, and the model name. None when no stream has enough live
-    writing time yet."""
+def llm_live_speed(server: str, model: str = "") -> Optional[tuple[float, int, str]]:
+    """Combined live writing speed (tok/s) across every stream actively writing on `server` (or
+    just `model` on `server`) right now, how many streams are writing, and the model name. None
+    when no stream has enough live writing time yet."""
     now = _now()
     lo = now - _LIVE_WINDOW_S
-    total, active, model = 0.0, 0, ""
+    want = model.lower() if model else ""
+    total, active, last_model = 0.0, 0, ""
     for c in list(_llm_calls.values()):
         if c.get("state") != "running" or str(c.get("server") or "") != server:
+            continue
+        c_model = str(c.get("model") or "")
+        if want and c_model.lower() != want:
             continue
         wstart = c.get("write_start")
         if wstart is None:
@@ -273,31 +332,98 @@ def llm_live_speed(server: str) -> Optional[tuple[float, int, str]]:
         ticks = c.get("live_ticks")
         if not ticks:
             continue
-        chunks, chars = 0, 0
-        for t, n_chars in ticks:
+        chunks, chars, exact = 0, 0, 0.0
+        for item in ticks:
+            t = item[0]
             if t >= lo:
-                chunks += 1
-                chars += n_chars
-        if chunks == 0:
+                ex = item[2] if len(item) > 2 else 0.0
+                if ex > 0:
+                    exact += ex
+                else:
+                    chunks += 1
+                    chars += item[1]
+        if chunks == 0 and exact <= 0:
             continue
-        c_model = str(c.get("model") or "")
-        tokens = _estimate_live_tokens(server, c_model, chunks, chars)
+        tokens = exact + (_estimate_live_tokens(server, c_model, chunks, chars) if chunks > 0 else 0.0)
         elapsed = now - max(wstart, lo)
         if tokens < _MIN_LIVE_TOKENS or elapsed < _MIN_WRITING_MS / 1000:
             continue
         total += tokens / elapsed
         active += 1
         if c_model:
-            model = c_model
-    return (round(total, 1), active, model) if active > 0 else None
+            last_model = c_model
+    return (round(total, 1), active, last_model) if active > 0 else None
+
+
+def llm_speed_models(server: str) -> dict[str, dict]:
+    """Per-model speed breakdown for `server`: `model -> {tok_s, ttft_ms, model, samples, at,
+    streams, total_tok_s, live?}`. Keeps coexisting models on a multi-node Slipstream router
+    distinct instead of mixing their throughput into a single number."""
+    model_names: list[str] = []
+    seen_lower: set[str] = set()
+    for (sid, m) in list(_speed_samples.keys()):
+        if sid == server and m and m.lower() not in seen_lower:
+            seen_lower.add(m.lower())
+            model_names.append(m)
+    for c in list(_llm_calls.values()):
+        if c.get("state") == "running" and str(c.get("server") or "") == server:
+            m = str(c.get("model") or "")
+            if m and m.lower() not in seen_lower:
+                seen_lower.add(m.lower())
+                model_names.append(m)
+    out: dict[str, dict] = {}
+    for m in model_names:
+        kept = list(_speed_samples.get((server, m)) or ())
+        live = llm_live_speed(server, m)
+        if live is not None:
+            live_total, live_streams, _ = live
+            per_stream = round(live_total / live_streams, 1)
+            if kept:
+                k_streams = kept[-1].get("streams", 1)
+                samples = [x for x in kept if x.get("streams", 1) == k_streams][-_SPEED_WINDOW:]
+                n = len(samples)
+                ttft_ms = int(round(sum(x["ttft_ms"] for x in samples) / n))
+            else:
+                n = 0
+                ttft_ms = None
+            out[m] = {
+                "tok_s": per_stream,
+                "ttft_ms": ttft_ms,
+                "model": m,
+                "samples": n,
+                "at": _wall(),
+                "streams": live_streams,
+                "total_tok_s": live_total,
+                "live": True,
+            }
+            continue
+        if not kept:
+            continue
+        streams = kept[-1].get("streams", 1)
+        samples = [x for x in kept if x.get("streams", 1) == streams][-_SPEED_WINDOW:]
+        n = len(samples)
+        mean_tok_s = round(sum(x["tok_s"] for x in samples) / n, 1)
+        tot = llm_speed_total(server, m)
+        if streams > 1 and tot is not None and tot < mean_tok_s:
+            tot = None
+        out[m] = {
+            "tok_s": mean_tok_s,
+            "ttft_ms": int(round(sum(x["ttft_ms"] for x in samples) / n)),
+            "model": m,
+            "samples": n,
+            "at": samples[-1]["at"],
+            "streams": streams,
+            "total_tok_s": tot,
+        }
+    return out
 
 
 def llm_speed() -> dict[str, dict]:
     """server id → the window of the model that made its latest sample: {"tok_s": mean writing speed
     (one decimal), "ttft_ms": mean time to the first token, "model", "samples": how many calls,
-    "at": epoch seconds of the latest sample}. When streams are actively writing on a server right
-    now, reports their live combined throughput (`total_tok_s`, `live: True`) so multi-stream runs
-    never look like a single slow stream while in flight."""
+    "at": epoch seconds of the latest sample, "models": per-model breakdown}. When streams are
+    actively writing on a server right now, reports their live combined throughput (`total_tok_s`,
+    `live: True`) so multi-stream runs never look like a single slow stream while in flight."""
     out: dict[str, dict] = {}
     sids = list(dict.fromkeys([
         *_speed_latest.keys(),
@@ -307,6 +433,7 @@ def llm_speed() -> dict[str, dict]:
     for sid in sids:
         model = _speed_latest.get(sid)
         kept = list(_speed_samples.get((sid, model)) or ()) if model else []
+        by_model = llm_speed_models(sid)
         live = llm_live_speed(sid)
         if live is not None:
             live_total, live_streams, live_model = live
@@ -328,6 +455,7 @@ def llm_speed() -> dict[str, dict]:
                 "streams": live_streams,
                 "total_tok_s": live_total,
                 "live": True,
+                **({"models": by_model} if by_model else {}),
             }
             continue
         if not kept:
@@ -337,10 +465,15 @@ def llm_speed() -> dict[str, dict]:
         streams = kept[-1].get("streams", 1)
         samples = [x for x in kept if x.get("streams", 1) == streams][-_SPEED_WINDOW:]
         n = len(samples)
-        out[sid] = {"tok_s": round(sum(x["tok_s"] for x in samples) / n, 1),
+        mean_tok_s = round(sum(x["tok_s"] for x in samples) / n, 1)
+        tot = llm_speed_total(sid)
+        if streams > 1 and tot is not None and tot < mean_tok_s:
+            tot = None
+        out[sid] = {"tok_s": mean_tok_s,
                     "ttft_ms": int(round(sum(x["ttft_ms"] for x in samples) / n)),
                     "model": model, "samples": n, "at": samples[-1]["at"],
-                    "streams": streams, "total_tok_s": llm_speed_total(sid)}
+                    "streams": streams, "total_tok_s": tot,
+                    **({"models": by_model} if by_model else {})}
     return out
 
 
@@ -379,17 +512,35 @@ def llm_load() -> dict[str, tuple[int, int]]:
     return {sid: (r, q) for sid, (r, q) in out.items()}
 
 
-def _llm_set(cid: str, model: str, state: str, server: str = "", kind: str = "") -> None:
+def llm_load_by_model() -> dict[str, dict[str, tuple[int, int]]]:
+    """server id → {model → (running, queued)}: per-model in-flight counts on each server."""
+    out: dict[str, dict[str, list[int]]] = {}
+    for c in list(_llm_calls.values()):
+        sid = str(c.get("server") or "")
+        mid = str(c.get("model") or "")
+        n = out.setdefault(sid, {}).setdefault(mid, [0, 0])
+        n[0 if c.get("state") == "running" else 1] += 1
+    return {sid: {m: (r, q) for m, (r, q) in models.items()} for sid, models in out.items()}
+
+
+def _llm_set(cid: str, model: str, state: str, server: str = "", kind: str = "",
+             server_obj=None) -> None:
     """`kind`: for "waiting_media", what renders ("video", "image") — what the person is told."""
     from glyph.media import gate as _gate
-    peak = (_llm_calls.get(cid) or {}).get("peak", 0)
+    from glyph.model_servers import _models_conflict
+    prev = _llm_calls.get(cid) or {}
+    peak = prev.get("peak", 0)
+    srv_obj = server_obj if server_obj is not None else prev.get("server_obj")
     _llm_calls[cid] = {"model": model, "state": state, "since": time.time(), "server": server,
-                       "session": _gate.run_session.get(), "peak": peak, "kind": kind}
+                       "session": _gate.run_session.get(), "peak": peak, "kind": kind,
+                       "server_obj": srv_obj}
     if state == "running":
-        # The most calls each running call has shared its server with: the load its speed is
-        # measured at (a call that ends alone still wrote beside the others most of its life).
+        # The most calls each running call has shared its node/model pool with: the load its speed
+        # is measured at. On a multi-node Slipstream router, coexisting models on disjoint nodes do
+        # not count as mates for each other.
         mates = [c for c in _llm_calls.values()
-                 if c.get("state") == "running" and c.get("server") == server]
+                 if c.get("state") == "running" and c.get("server") == server
+                 and _models_conflict(srv_obj or c.get("server_obj"), str(c.get("model") or ""), model)]
         for c in mates:
             c["peak"] = max(c.get("peak", 0), len(mates))
     if _llm_broadcast:
@@ -699,9 +850,13 @@ class OllamaClient:
 
         Normalized on the way in: a stale queue row or an edited DB row can carry an alias like
         "ultra" or outright junk. normalize_effort turns anything off-ladder into "" (no opinion),
-        so junk never reaches the wire."""
-        from glyph.agent.effort import normalize_effort
-        return normalize_effort(self.effort_override)
+        so junk never reaches the wire. When the server advertises `reasoning_efforts` for this
+        model, the normalized level is snapped to the closest supported level."""
+        from glyph.agent.effort import normalize_effort, snap_to_advertised
+        from glyph import model_servers
+        advertised = model_servers.reasoning_efforts_for(self._base_url, self.model)
+        level = normalize_effort(self.effort_override, allowed=advertised or None)
+        return snap_to_advertised(level, advertised) if (level and advertised) else level
 
     def _effort_kwargs(self) -> dict:
         """{"reasoning_effort": ...} or {} — empty means the key is left out of the request
@@ -709,19 +864,25 @@ class OllamaClient:
         for no thinking (`chat_template_kwargs.enable_thinking: false`), unless this server
         refused that field before: a server may take "none" and still think.
 
-        A level is sent as the wire value MEASURED to give that depth on this model and server
-        (effort_calibration); a model not yet measured is measured in the background, and until
-        then gets the level under its own name."""
+        When the server explicitly advertises `reasoning_efforts` on `/v1/models` (e.g. Slipstream),
+        the chosen level is snapped to the closest advertised level and sent directly without
+        running calibration probes. Otherwise, a level is sent as the wire value MEASURED to give
+        that depth on this model and server (effort_calibration)."""
+        from glyph import model_servers
         from glyph.agent import effort_calibration
         from glyph.agent.effort import effort_wire
         if self.wire_effort is not None:
             wire = self.wire_effort or None
         else:
             level = self.effective_effort()
-            levels = effort_calibration.levels_for(self._base_url, self.model) if level else None
-            if level and level != "off" and levels is None:
-                effort_calibration.ensure(self)
-            wire = effort_wire(level, levels)
+            advertised = model_servers.reasoning_efforts_for(self._base_url, self.model) if level else []
+            if advertised:
+                wire = "none" if level == "off" else level
+            else:
+                levels = effort_calibration.levels_for(self._base_url, self.model) if level else None
+                if level and level != "off" and levels is None:
+                    effort_calibration.ensure(self)
+                wire = effort_wire(level, levels)
         kw: dict = {}
         if wire and self.supports_effort:
             kw["reasoning_effort"] = wire
@@ -729,7 +890,8 @@ class OllamaClient:
             kw["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
         return kw
 
-    async def _stream_once(self, messages, tools, on_token, on_reasoning, should_stop, extra: dict):
+    async def _stream_once(self, messages, tools, on_token, on_reasoning, should_stop, extra: dict,
+                           on_tool_call_delta=None):
         from glyph import config as _cfg
         # Strict mode may suppress native tools and add constrained-decoding kwargs
         # (response_format / guided_json). Fails open to native tool-calling.
@@ -757,7 +919,7 @@ class OllamaClient:
         # A silent server is bounded by the time since it last sent anything: STREAM_STALL_S once a
         # token has arrived, the looser STREAM_FIRST_TOKEN_S while it is still reading the prompt.
         # The request itself is inside the first bound: some servers answer it only after prefill.
-        last_chunk_at = _now()
+        t0 = last_chunk_at = _now()
         first_token_at: Optional[float] = None   # the first content OR reasoning delta (ttft)
 
         def _bound() -> float:
@@ -768,11 +930,19 @@ class OllamaClient:
 
         interrupted = ""                    # "stopped" | "stalled": the server never finished this call
 
+        from glyph import model_servers as _ms
+        wire_messages = (
+            messages if _reasoning_content_support.get(self._base_url, True)
+            else _strip_reasoning_content(messages)
+        )
+        if _ms.model_supports_vision(self._base_url, self.model) is False:
+            wire_messages = _strip_images_for_text_model(wire_messages)
+
         async def _send(kw: dict):
             nonlocal interrupted
             state, opened = await _await_watched(self._client.chat.completions.create(
                 model=self.model,
-                messages=messages,
+                messages=wire_messages,
                 tools=eff_tools or None,
                 stream=True,
                 **kw,
@@ -784,7 +954,7 @@ class OllamaClient:
 
         stream = None
         dropped_usage_option = False
-        for _attempt in range(3):          # each refused optional field is dropped once, then retried
+        for _attempt in range(4):          # each refused optional field is dropped once, then retried
             try:
                 stream = await _send(merged_kw)
                 if interrupted:
@@ -817,6 +987,12 @@ class OllamaClient:
                     # Glyph's own (marked) estimate for this server's usage.
                     dropped_usage_option = True
                     merged_kw.pop("stream_options", None)
+                elif any(isinstance(m, dict) and "reasoning_content" in m for m in wire_messages) \
+                        and _is_reasoning_content_rejection(exc):
+                    # Provider rejects `reasoning_content` on historical assistant messages: remember
+                    # per server and retry cleanly without it.
+                    _reasoning_content_support[self._base_url] = False
+                    wire_messages = _strip_reasoning_content(wire_messages)
                 else:
                     raise
         if stream is None and not interrupted:
@@ -860,6 +1036,18 @@ class OllamaClient:
             if u:
                 usage = {"prompt": getattr(u, "prompt_tokens", 0) or 0,
                          "completion": getattr(u, "completion_tokens", 0) or 0}
+            sl = getattr(chunk, "slipstream", None)
+            if sl is None:
+                extra_fields = getattr(chunk, "model_extra", None)
+                if isinstance(extra_fields, dict):
+                    sl = extra_fields.get("slipstream")
+            if isinstance(sl, dict) and sl.get("held_tokens"):
+                ht = float(sl["held_tokens"])
+                if ht > 0:
+                    now_t = _now()
+                    if first_token_at is None:
+                        first_token_at = max(t0, now_t - 1.0)
+                    _record_live_delta(_active_cid.get(), now_t, "", exact_tokens=ht)
             if not chunk.choices:
                 continue
             if getattr(chunk.choices[0], "finish_reason", None):
@@ -933,15 +1121,22 @@ class OllamaClient:
                 break
             tc_text_parts: list[str] = []
             for tc in (delta.tool_calls or []):
-                slot = tool_acc.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
+                slot = tool_acc.setdefault(tc.index, {"id": "", "name": "", "arguments": "", "emitted": False})
                 if tc.id:
                     slot["id"] = tc.id
-                if tc.function and tc.function.name:
-                    slot["name"] = tc.function.name
-                    tc_text_parts.append(tc.function.name)
-                if tc.function and tc.function.arguments:
-                    slot["arguments"] += tc.function.arguments
-                    tc_text_parts.append(tc.function.arguments)
+                name_delta = (tc.function.name if tc.function else None) or ""
+                arg_delta = (tc.function.arguments if tc.function else None) or ""
+                if name_delta:
+                    slot["name"] = name_delta
+                    tc_text_parts.append(name_delta)
+                if arg_delta:
+                    slot["arguments"] += arg_delta
+                    tc_text_parts.append(arg_delta)
+                if on_tool_call_delta is not None and slot["name"] and (name_delta or arg_delta):
+                    is_first = not slot["emitted"]
+                    slot["emitted"] = True
+                    payload = slot["arguments"] if is_first else arg_delta
+                    on_tool_call_delta(tc.index, slot["id"] or f"call_{tc.index}", slot["name"], payload, is_first)
             if tc_text_parts:
                 _record_live_delta(_active_cid.get(), _now(), "".join(tc_text_parts))
 
@@ -996,17 +1191,31 @@ class OllamaClient:
                             else "mid" if first_token_at is not None else "start"),
                 "stall_s": _bound()}
 
-    async def _stream_with_load_retry(self, messages, tools, on_token, on_reasoning, should_stop, extra):
+    #: Backoff schedule (seconds) for transient "model is loading / swapping" errors (~44 s total,
+    #: enough for a 120 GB model cold-load on a DGX Spark / Slipstream router).
+    _LOAD_RETRY_BACKOFF_S: tuple[float, ...] = (2.0, 3.0, 5.0, 6.0, 8.0, 10.0, 10.0)
+
+    async def _stream_with_load_retry(self, messages, tools, on_token, on_reasoning, should_stop, extra,
+                                      on_tool_call_delta=None):
         """Run one completion, retrying transient 'model is (un)loading' errors — these happen when
-        the local server is mid-swap to this model. A short wait lets the load finish, then retry."""
+        the local server or Slipstream router is mid-swap/cold-loading this model. Waits with
+        cancellable backoff (checking `should_stop` frequently) until the load finishes."""
         last = None
-        for attempt in range(4):
+        delays = self._LOAD_RETRY_BACKOFF_S
+        for attempt in range(len(delays) + 1):
             try:
-                return await self._stream_once(messages, tools, on_token, on_reasoning, should_stop, extra)
+                return await self._stream_once(messages, tools, on_token, on_reasoning, should_stop, extra,
+                                               on_tool_call_delta=on_tool_call_delta)
             except Exception as exc:  # noqa: BLE001
-                if any(s in str(exc).lower() for s in _TRANSIENT_LOAD_ERRORS):
+                if attempt < len(delays) and any(s in str(exc).lower() for s in _TRANSIENT_LOAD_ERRORS):
                     last = exc
-                    await asyncio.sleep(1.5 * (attempt + 1))  # 1.5s, 3s, 4.5s — let the model finish loading
+                    rem = delays[attempt]
+                    while rem > 0:
+                        if should_stop is not None and should_stop():
+                            raise
+                        step = min(rem, _STREAM_POLL_S)
+                        await asyncio.sleep(step)
+                        rem -= step
                     continue
                 raise
         raise last
@@ -1047,7 +1256,8 @@ class OllamaClient:
                        on_token: Optional[Callable[[str], None]] = None,
                        on_reasoning: Optional[Callable[[str], None]] = None,
                        should_stop: Optional[Callable[[], bool]] = None,
-                       response_schema: Optional[dict] = None) -> AssistantTurn:
+                       response_schema: Optional[dict] = None,
+                       on_tool_call_delta: Optional[Callable[[int, str, str, str, bool], None]] = None) -> AssistantTurn:
         """`response_schema` constrains the ANSWER (not a tool call) to a JSON schema, for the calls
         that ask a model for structured output in free text — the plan decomposer above all, where a
         prose reply means no subtasks and a blocked task. Fails open: a provider we cannot constrain
@@ -1066,7 +1276,7 @@ class OllamaClient:
         cid = uuid.uuid4().hex
         # The call counts on the server whose slot it waits for and then holds (GET
         # /api/model-servers/load): the same server as the limiter, decided once.
-        _llm_set(cid, self.model, "queued", waits_on.id)
+        _llm_set(cid, self.model, "queued", waits_on.id, server_obj=waits_on)
         # Two clocks, not one. The video gate and the limiter both hold calls back, so a single
         # duration on a busy run is mostly queueing — and "this model slows down on long prompts"
         # would be indistinguishable from "something else was running". `wait_ms` is both waits;
@@ -1081,7 +1291,7 @@ class OllamaClient:
             kind = _media_gate.waiting(waits_on.id, self.model)
             gated = kind is not None
             if gated:
-                _llm_set(cid, self.model, "waiting_media", waits_on.id, kind=kind)
+                _llm_set(cid, self.model, "waiting_media", waits_on.id, kind=kind, server_obj=waits_on)
             async with contextlib.AsyncExitStack() as held:
                 # Every bound around this call stops while it waits here: a full video holds the
                 # server ~6 minutes, longer than any of them, for a call the model never saw.
@@ -1096,19 +1306,20 @@ class OllamaClient:
                         return AssistantTurn(usage={
                             "prompt": 0, "completion": 0, "estimated": True, "prompt_last": 0,
                             "wait_ms": int((_now() - _queued_at) * 1000), "gen_ms": 0})
-                    _llm_set(cid, self.model, "queued", waits_on.id)
+                    _llm_set(cid, self.model, "queued", waits_on.id, server_obj=waits_on)
                 else:
                     await held.enter_async_context(_media_gate.chat(waits_on.id, self.model))
                 async with limiter:
                     _running_at = _now()
-                    _llm_set(cid, self.model, "running", waits_on.id)
+                    _llm_set(cid, self.model, "running", waits_on.id, server_obj=waits_on)
                     # The run's Stop as well as the call's, read on a timer while the model is
                     # silent (`_await_watched`), not only when a chunk arrives.
                     _cid_tok = _active_cid.set(cid)
                     try:
                         turn = await self._complete_locked(
                             messages, tools, on_token, on_reasoning,
-                            _held_stop(should_stop, _media_gate.run_stopped.get()), response_schema)
+                            _held_stop(should_stop, _media_gate.run_stopped.get()), response_schema,
+                            on_tool_call_delta=on_tool_call_delta)
                     finally:
                         _active_cid.reset(_cid_tok)
                     turn.usage["wait_ms"] = int((_running_at - _queued_at) * 1000)
@@ -1137,17 +1348,18 @@ class OllamaClient:
             written_tokens = int(turn.usage["completion"]) - 1
             record_speed(server_id, self.model, tok_s, turn.usage["ttft_ms"], streams)
             record_write(server_id, start=turn.first_token_at, end=_now(),
-                         tokens=written_tokens)
+                         tokens=written_tokens, model=self.model)
             _record_chars_per_token(server_id, self.model, int(entry.get("live_chars", 0)),
                                     written_tokens)
 
     async def _complete_locked(self, messages, tools, on_token, on_reasoning, should_stop,
-                               response_schema=None) -> AssistantTurn:
+                               response_schema=None, on_tool_call_delta=None) -> AssistantTurn:
         from glyph import config as _cfg
         from glyph.agent.constrained import answer_schema_kwargs
         base = answer_schema_kwargs(self.provider_id, response_schema) if response_schema else {}
         r = await self._unstalled(lambda: self._stream_with_load_retry(
-            messages, tools, on_token, on_reasoning, should_stop, base))
+            messages, tools, on_token, on_reasoning, should_stop, base,
+            on_tool_call_delta=on_tool_call_delta))
         # The call's first token is the first attempt's, whatever a retry does after it.
         first_token_at, attempts = r.get("first_token_at"), r.get("attempts", 1)
         if r["looped"] and _cfg.LOOP_DETECT:
@@ -1159,7 +1371,8 @@ class OllamaClient:
             # TensorFold), so 1.3 + frequency 0.5 on a 35k-token review left it no ordinary word to
             # pick — a few thousand tokens later it wrote Cyrillic and Greek letters as its answer.
             r2 = await self._unstalled(lambda: self._stream_once(
-                messages + [nudge], tools, on_token, on_reasoning, should_stop, base))
+                messages + [nudge], tools, on_token, on_reasoning, should_stop, base,
+                on_tool_call_delta=on_tool_call_delta))
             # The first (looped) attempt DID consume tokens — sum both so the meter is accurate.
             u1, u2 = r.get("usage", {}), r2.get("usage", {})
             r2["usage"] = _merged_usage(u1, u2)

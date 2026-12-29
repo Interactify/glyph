@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react'
 import { useSessionState, fileCounts, type FileWrite } from '../store/sessionState'
 import { useBlueprint } from '../store/blueprint'
 import { RunningAtOnce } from './RunningAtOnce'
-import { formatElapsed, groupByFolder, taskProgress, capPreview, isCommentLine, fmtBytes } from '../lib/fileCockpit'
+import { formatElapsed, groupByFolder, taskProgress, fmtBytes } from '../lib/fileCockpit'
+import { langFromPath, type ParsedFileWrite } from '../lib/streamFileWrite'
+import { FileCodeView } from './FileWriteView'
 
 // Ticks once a second while running; freezes when running goes false (interval stops → `now` frozen).
 function useElapsed(startedAt: number, running: boolean): number {
@@ -22,25 +24,40 @@ function statusMark(status: FileWrite['status']): { glyph: string; color: string
   return { glyph: '', color: 'var(--accent)' }
 }
 
-// ── File preview (monospace, comment lines dimmed, long files capped) ──────────
+// ── File preview (syntax-highlighted, line numbers, live streaming cursor) ────
 function Preview({ file }: { file: FileWrite | null }) {
   if (!file) {
     return <div style={{ color: 'var(--faint)', fontSize: 11, padding: '10px 12px' }}>Select a file to preview.</div>
   }
-  const lines = capPreview(file.content).split('\n')
+  const lines = file.content ? file.content.split('\n').length : 0
+  const { badge } = langFromPath(file.path)
+  const parsed: ParsedFileWrite = {
+    tool: 'files',
+    kind: 'write',
+    path: file.path,
+    folder: file.folder,
+    name: file.name,
+    content: file.content,
+    find: '',
+    replace: '',
+    activeField: file.status === 'writing' ? 'content' : null,
+    lines,
+    addedLines: lines,
+    removedLines: 0,
+    bytes: file.bytes,
+  }
   return (
-    <div style={{ overflow: 'auto', height: '100%', background: 'var(--bg)' }}>
-      <div style={{ padding: '6px 10px', borderBottom: '1px solid var(--border-soft)', fontSize: 10.5,
-                    color: 'var(--muted)', position: 'sticky', top: 0,
-                    background: 'var(--bg)' }}>
-        {file.path}
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, background: 'var(--bg)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px',
+                    borderBottom: '1px solid var(--border-soft)', fontSize: 10.5,
+                    color: 'var(--muted)', flexShrink: 0, background: 'var(--bg)' }}>
+        <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{file.path}</span>
+        {badge && <span className="sys" style={{ color: 'var(--faint)', fontSize: 9.5 }}>{badge}</span>}
+        <span className="sys" style={{ color: 'var(--faint)', fontSize: 10 }}>
+          {lines} {lines === 1 ? 'line' : 'lines'}
+        </span>
       </div>
-      <pre style={{ margin: 0, padding: '8px 10px', fontSize: 11,
-                    lineHeight: 1.55, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-        {lines.map((ln, i) => (
-          <div key={i} style={{ color: isCommentLine(ln) ? 'var(--faint)' : 'var(--text)' }}>{ln || ' '}</div>
-        ))}
-      </pre>
+      <FileCodeView file={parsed} live={file.status === 'writing'} fillHeight />
     </div>
   )
 }

@@ -5,7 +5,8 @@ import { useApprovals } from './approvals'
 import { useSessions } from './sessions'
 import { useToasts } from './toasts'
 import { useSettings } from './settings'
-import { EFFORT_LEVELS } from '../lib/effort'
+import { effortLevelsFor } from '../lib/effort'
+import { effortsForModel, useChatModels } from '../lib/sessionModel'
 import type { PaletteAction } from '../lib/commands'
 
 // What the composer sends WITH a message, and the two session switches beside it. These were chips
@@ -161,7 +162,13 @@ export function composerToggleActions(sessionId: string | null, s: ToggleState):
     { id: 'toggle-deep-research', label: s.deepResearch ? 'Deep research: turn off' : 'Deep research: arm for the next message',
       group: 'Toggles', icon: 'search', keywords: ['research', 'investigate', 'sources', 'web'],
       shortcut: '/research', run: () => c().setDeepResearch(sessionId, !s.deepResearch) },
-    ...['inherit', ...EFFORT_LEVELS].map((level): PaletteAction => ({
+    ...['inherit', ...effortLevelsFor(
+      effortsForModel(
+        useChatModels.getState().listing,
+        useSessions.getState().sessions.find((x) => x.id === sessionId)?.model
+          || useChatModels.getState().listing?.follow?.ref,
+      ),
+    )].map((level): PaletteAction => ({
       id: `toggle-think-${level}`, label: `Think: ${level}`, group: 'Toggles', icon: 'skills',
       keywords: ['effort', 'reasoning', 'thinking'],
       shortcut: `/think ${level}`, run: () => c().setEffort(sessionId, level === 'inherit' ? '' : level),

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import inspect
 import itertools
 import json
 import os
@@ -25,7 +26,7 @@ from glyph.agent.behaviours import (
     DELIBERATING, HANDED_OFF, RECALL_NOTE, REPEAT_SKIP,
     REPEAT_SOFT, find_miss_cap_text, no_final_answer_text, no_progress_text,
     bundle_for, carried, fold_request, fold_said, same_input_cap_text, speak, spoke,
-    verify_rejected_retry_text, verify_findings_text, verify_rejected_text,
+    verify_rejected_retry_text, verify_findings_text, verify_rejected_text, plan_continue_text,
 )
 from glyph.agent import humanwait as _humanwait
 from glyph.agent.verification import NoVerdict, deliverable_kind
@@ -40,6 +41,32 @@ from glyph.model_servers import background_width, client_parallel, concurrent_bu
 from glyph.agent.worktrees import LandingChain, set_landing_slot
 from glyph.agent.background import (NOT_STARTED_REPEAT, BackgroundDelegations, sub_agents_line,
                                      subagent_report_text, task_title)
+
+_STREAMING_FILE_TOOLS = frozenset({
+    "files", "write", "edit", "write_file", "edit_file",
+    "create_file", "update_file", "append_file", "patch_file",
+})
+
+
+def _is_streaming_file_tool(name: str) -> bool:
+    """Tools whose streamed arguments should be forwarded live so the UI can show files being
+    written in real time (built-in `files` and MCP file-write tools like `server__write_file`)."""
+    if not name:
+        return False
+    base = name.rsplit("__", 1)[-1].lower()
+    return base in _STREAMING_FILE_TOOLS
+
+
+def _supports_tool_call_delta(llm) -> bool:
+    """True when `llm.complete` accepts `on_tool_call_delta` (or `**kwargs`). Keeps simple test
+    doubles with a fixed `(messages, tools, on_token, on_reasoning, should_stop)` signature working."""
+    try:
+        sig = inspect.signature(llm.complete)
+    except (TypeError, ValueError):
+        return False
+    return ("on_tool_call_delta" in sig.parameters
+            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()))
+
 
 Emit = Callable[[BaseModel], None]
 
@@ -601,8 +628,8 @@ def _unwrap_final(content: str) -> str:
     return content
 
 
-def _assistant_message(content: str, tool_calls: list[ToolCall]) -> dict:
-    return {
+def _assistant_message(content: str, tool_calls: list[ToolCall], reasoning: str = "") -> dict:
+    msg: dict = {
         "role": "assistant",
         "content": content or "",
         "tool_calls": [
@@ -611,6 +638,13 @@ def _assistant_message(content: str, tool_calls: list[ToolCall]) -> dict:
             for tc in tool_calls
         ],
     }
+    # Preserve interleaved thinking across tool calls within the same user turn (DeepSeek / GLM-5 /
+    # Qwen Thinking Mode spec). Stripping reasoning_content between tool steps forces reasoning
+    # models to re-derive the entire problem from scratch on every tool call; carried.py clears it
+    # once the user turn finishes so prior turns stay lean.
+    if reasoning:
+        msg["reasoning_content"] = reasoning
+    return msg
 
 
 def _first_turn_content(task: str, attachments: dict | None, refer_files: bool = False):
@@ -751,6 +785,8 @@ def _estimate_tokens(messages: list[dict]) -> int:
                     total += 4 * _image_tokens((part.get("image_url") or {}).get("url") or "")
         else:
             total += len(str(content or ""))
+        if m.get("reasoning_content"):
+            total += len(str(m.get("reasoning_content") or ""))
         for tc in m.get("tool_calls") or []:
             total += len(str(tc.get("function", {}).get("arguments", "")))
     return total // 4
@@ -1226,6 +1262,14 @@ def _trim_range(messages: list[dict], start: int, end: int, limit: int,
     for i in range(start, end):
         m = messages[i]
         if m.get("tool_calls"):
+            # Drop old interleaved reasoning_content first when context gets tight: frees the most
+            # tokens from older tool steps while keeping recent turns' thinking and tool calls whole.
+            if m.get("reasoning_content"):
+                m = {k: v for k, v in m.items() if k != "reasoning_content"}
+                messages[i] = m
+                trimmed = True
+                if (_estimate_tokens(messages) + base) * calib < stop_at * limit:
+                    break
             calls = [_trim_call_args(tc) for tc in m["tool_calls"]]
             if any(c is not None for c in calls):
                 messages[i] = {**m, "tool_calls": [c or tc for c, tc in zip(calls, m["tool_calls"])]}
@@ -1815,7 +1859,8 @@ async def _run_agent(task: str, llm, registry: ToolRegistry, emit: Emit,
                     manifest: Manifest | None = None,
                     hooks: Hooks | None = None,
                     changes: dict | None = None,
-                    context_budget: int | None = None) -> list[dict]:
+                    context_budget: int | None = None,
+                    plan_continue=None) -> list[dict]:
     # context_budget: what this model handles well (agent/context_budget.py), below its window. The
     # trim gate and the one-result cap use the smaller of the two; a mid-run window correction moves
     # `context_limit` only, so a budget is never lifted by a server saying it holds more.
@@ -1934,6 +1979,9 @@ async def _run_agent(task: str, llm, registry: ToolRegistry, emit: Emit,
     # Three shapes of "this turn is not a finished answer". Each may fire again once the run has
     # done more work since the last time — and each gives up after a few rounds, so a model that
     # answers every push with the same non-answer still finishes.
+    # Per-milestone continuation counter for approved Living Plans with pause_between_milestones
+    # OFF: nudges at most once per unchanged milestone so genuine blockers still stop cleanly.
+    _plan_continue_state: dict = {"milestone": "", "count": 0}
     surfaced: set[str] = set()   # replies already put in front of the person mid-run, so the exit
                                  # below never shows one of them a second time
     empty_again = _AgainAfterProgress()  # the turn said nothing at all
@@ -1970,6 +2018,7 @@ async def _run_agent(task: str, llm, registry: ToolRegistry, emit: Emit,
     browser_failed: dict[str, int] = {}  # exact browser call (no page version) → times it has failed
     last_bump_sig: str | None = None   # sig of the call that last advanced world_version (self-bump guard)
     last_result: dict[str, dict] = {}  # last ok result per signature, for cacheable repeats
+    last_shell_output: dict[str, tuple[str, str]] = {}  # sig → (stdout, stderr) of last ok read-only shell run
     coarse_fail: dict[str, int] = {}   # per-run failure count keyed by coarse_fingerprint
     coarse_fail_wv: dict[str, int] = {}  # fp → world_version at its last failure (change-aware no-progress)
     noprogress_nudged: set[str] = set()  # fps that already got a no-progress nudge this run
@@ -2125,7 +2174,8 @@ async def _run_agent(task: str, llm, registry: ToolRegistry, emit: Emit,
         model_ids = {tc.id for tc in calls if _runs_a_subagent(tc, registry)}
         width = 1
         if model_ids:
-            width, _ = concurrent_budget(getattr(llm, "server", None), len(model_ids), context_limit)
+            width, _ = concurrent_budget(getattr(llm, "server", None), len(model_ids), context_limit,
+                                         model=getattr(llm, "model", "") or "")
         model_gate = asyncio.Semaphore(width)               # sub-agents: the server's slots
         read_gate = asyncio.Semaphore(READ_CALLS_AT_ONCE)   # everything else: its own small bound
         _branches_stopped = False
@@ -2433,12 +2483,22 @@ async def _run_agent(task: str, llm, registry: ToolRegistry, emit: Emit,
             if len(messages) != _before_turn:
                 _est_dirty = True
 
+            _tc_delta_kw = {}
+            if _supports_tool_call_delta(llm):
+                def _on_tc_delta(index: int, cid: str, name: str, args_delta: str, reset: bool) -> None:
+                    if _is_streaming_file_tool(name):
+                        emit(ev.ToolCallDelta(
+                            index=index, id=cid, tool=name, args_delta=args_delta, reset=reset,
+                        ))
+                _tc_delta_kw["on_tool_call_delta"] = _on_tc_delta
+
             async def _ask() -> AssistantTurn:
                 return await llm.complete(
                     messages, _schemas,
                     on_token=lambda d: emit(ev.AssistantToken(delta=d)),
                     on_reasoning=lambda d: emit(ev.ReasoningToken(delta=d)),
                     should_stop=should_stop,
+                    **_tc_delta_kw,
                 )
 
             try:
@@ -2867,16 +2927,45 @@ async def _run_agent(task: str, llm, registry: ToolRegistry, emit: Emit,
                     return messages
                 content = turn.content if turn.content.strip() else EMPTY_DONE_MSG
                 emit(ev.AssistantMessageComplete(content=content, reasoning=turn.reasoning))
+                def _reset_verify_for_next_phase() -> None:
+                    nonlocal verifier_passed, verify_attempts, verify_cap, _last_verifier_feedback
+                    nonlocal doc_ledger, doc_rounds, doc_round_cap, code_changed, docs_changed
+                    verifier_passed = False
+                    verify_attempts = 0
+                    verify_cap = VERIFY_CAP
+                    _last_verifier_feedback = ""
+                    doc_ledger = None
+                    doc_rounds = 0
+                    doc_round_cap = DOC_ROUND_CAP
+                    code_changed = docs_changed = False
+                    changed_paths.clear()
+
                 if inbox is not None and inbox:
                     # The person spoke while this answer was written: it is not the last word.
                     # The top of the next step takes what they said. A verdict already given covers
-                    # the work it saw; what is changed from here on is judged again.
+                    # the work it saw; what is changed from here on is judged again with a fresh
+                    # verification budget.
                     messages.append({"role": "assistant", "content": content})
                     if verifier_passed:
-                        verifier_passed = False
-                        code_changed = docs_changed = False
-                        changed_paths.clear()
+                        _reset_verify_for_next_phase()
                     continue
+                if plan_continue is not None and not empty and did_tool and _on("plan_continue"):
+                    try:
+                        _next_ms = plan_continue()
+                    except Exception:                      # noqa: BLE001 — never fail a finished turn
+                        _next_ms = None
+                    if _next_ms is not None:
+                        _mid, _mtitle = _next_ms
+                        if _mid != _plan_continue_state["milestone"]:
+                            _plan_continue_state["milestone"] = _mid
+                            _plan_continue_state["count"] = 0
+                        if _plan_continue_state["count"] < 1:
+                            _plan_continue_state["count"] += 1
+                            messages.append({"role": "assistant", "content": content})
+                            if verifier_passed:
+                                _reset_verify_for_next_phase()
+                            _behave("plan_continue", plan_continue_text(_mid, _mtitle))
+                            continue
                 if inbox is not None:
                     inbox.settle()
                 emit(ev.RunFinished())
@@ -2912,7 +3001,7 @@ async def _run_agent(task: str, llm, registry: ToolRegistry, emit: Emit,
                     for t in tool_calls)
                 messages.append({"role": "assistant", "content": call_text})
             else:
-                messages.append(_assistant_message(turn.content, tool_calls))
+                messages.append(_assistant_message(turn.content, tool_calls, turn.reasoning))
             _bg_kinds.clear()
             _bg_said.clear()
             _bg_titles.clear()
@@ -3122,6 +3211,19 @@ async def _run_agent(task: str, llm, registry: ToolRegistry, emit: Emit,
                                 _moves_input = (_shape not in input_reopened
                                                 or (sig not in input_reopened and _names_code_file(cmd)))
                                 input_reopened.update((_shape, sig))
+                        elif result.get("ok") and result.get("exit_code") in (0, None):
+                            # Polling a long-running background job (e.g. `sleep 175; tail -1 job.log`)
+                            # repeats the exact same read-only shell command while external state moves.
+                            # Changing stdout/stderr proves real progress, not a stuck loop — reset the
+                            # repeat counters for this command so REPEAT_ABORT only triggers once output
+                            # actually stalls.
+                            _out = (str(result.get("stdout") or ""), str(result.get("stderr") or ""))
+                            _prev_out = last_shell_output.get(sig)
+                            last_shell_output[sig] = _out
+                            if _prev_out is not None and _out != _prev_out:
+                                if sig == prev_sig:
+                                    consecutive = 1
+                                seen[sig] = 1
                 if changes is not None and code_changed:
                     changes["code"] = True
                 if _mutated_now:

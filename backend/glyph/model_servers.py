@@ -52,6 +52,10 @@ class ModelServer:
     base_url: str
     api_key: str = ""
     parallel: int = DEFAULT_PARALLEL   # 1..16
+    #: Optional per-model slot overrides on this server (plain model id → 1..16).
+    #: Useful on multi-node Slipstream routers where e.g. a 35B worker on one Spark can run
+    #: 8 slots while a 120 GB orchestrator on the other Spark stays at 4.
+    model_parallel: dict[str, int] = field(default_factory=dict)
 
 
 def clamp_parallel(value) -> int:
@@ -60,6 +64,33 @@ def clamp_parallel(value) -> int:
     except (TypeError, ValueError):
         return DEFAULT_PARALLEL
     return max(1, min(MAX_PARALLEL, n))
+
+
+def normalize_model_parallel(raw) -> dict[str, int]:
+    """Normalize a per-model parallel override map (`{model_id: slots}`).
+
+    Blank keys and null/zero/negative values are dropped (meaning "inherit the server's default
+    `parallel`"). Positive integers are clamped to `1..MAX_PARALLEL`. Deduplicated
+    case-insensitively while preserving the latest entry's casing.
+    """
+    if not isinstance(raw, Mapping):
+        return {}
+    by_lower: dict[str, tuple[str, int]] = {}
+    for k, v in raw.items():
+        if not isinstance(k, str):
+            continue
+        mid = plain(k).strip()
+        if not mid or v is None or v == "" or isinstance(v, bool):
+            continue
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            continue
+        if n <= 0:
+            by_lower.pop(mid.lower(), None)
+            continue
+        by_lower[mid.lower()] = (mid, max(1, min(MAX_PARALLEL, n)))
+    return {mid: n for mid, n in by_lower.values()}
 
 
 def slug(text: str) -> str:
@@ -107,9 +138,16 @@ def normalize(rows: Iterable[Mapping], previous: Iterable[ModelServer] = ()) -> 
         taken.add(sid)
         mine = sid in old and (claimed or old[sid].base_url.rstrip("/") == base_url.rstrip("/"))
         key = unmasked(row.get("api_key"), old[sid].api_key if mine else "")
+        if "model_parallel" in row and row.get("model_parallel") is not None:
+            mp = normalize_model_parallel(row.get("model_parallel"))
+        elif mine:
+            mp = dict(old[sid].model_parallel)
+        else:
+            mp = {}
         out.append(ModelServer(id=sid, name=name or ("Primary" if i == 0 else sid),
                                base_url=base_url,
-                               api_key=str(key), parallel=clamp_parallel(row.get("parallel"))))
+                               api_key=str(key), parallel=clamp_parallel(row.get("parallel")),
+                               model_parallel=mp))
     return out
 
 
@@ -126,13 +164,20 @@ def servers_from_settings(settings: Mapping) -> list[ModelServer]:
     p = servers[0]
     if "base_url" in settings:
         p = ModelServer(p.id, p.name, base_url, api_key if "api_key" in settings else p.api_key,
-                        p.parallel)
+                        p.parallel, dict(p.model_parallel))
     return [p, *servers[1:]]
 
 
 def stored_rows(servers: Iterable[ModelServer]) -> list[dict]:
     """What is persisted (keys included, like `llm_api_key` beside it)."""
-    return [asdict(s) for s in servers]
+    rows: list[dict] = []
+    for s in servers:
+        row = {"id": s.id, "name": s.name, "base_url": s.base_url,
+               "api_key": s.api_key, "parallel": s.parallel}
+        if s.model_parallel:
+            row["model_parallel"] = dict(s.model_parallel)
+        rows.append(row)
+    return rows
 
 
 #: Salts `servers_version` for this process: a version can then be compared, never worked back to a
@@ -150,8 +195,14 @@ def servers_version(servers: Iterable[ModelServer]) -> str:
 
 def public_rows(servers: Iterable[ModelServer]) -> list[dict]:
     """What a client is shown: never a key — the mask for one that is set (glyph.key_mask)."""
-    return [{"id": s.id, "name": s.name, "base_url": s.base_url, "parallel": s.parallel,
-             "api_key": masked(s.api_key), "api_key_set": bool(s.api_key)} for s in servers]
+    rows: list[dict] = []
+    for s in servers:
+        row = {"id": s.id, "name": s.name, "base_url": s.base_url, "parallel": s.parallel,
+               "api_key": masked(s.api_key), "api_key_set": bool(s.api_key)}
+        if s.model_parallel:
+            row["model_parallel"] = dict(s.model_parallel)
+        rows.append(row)
+    return rows
 
 
 # ---- keys from the environment -------------------------------------------------------------------
@@ -237,6 +288,70 @@ def plain(ref: str) -> str:
 
 # ---- listings ------------------------------------------------------------------------------------
 
+def _parse_reasoning_efforts(raw) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        s = item.strip().lower()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+#: Server-advertised reasoning effort levels per (base_url, model_id_lower), learned from /v1/models.
+_efforts_cache: dict[tuple[str, str], list[str]] = {}
+#: Server-advertised vision support per (base_url, model_id_lower), learned from /v1/models.
+#: Absent = unknown (fail-open); False = explicitly text-only (e.g. Muse-Glimmer, Inkling).
+_vision_cache: dict[tuple[str, str], bool] = {}
+
+
+def _parse_vision(entry: Mapping) -> bool | None:
+    v = entry.get("vision")
+    if isinstance(v, bool):
+        return v
+    caps = entry.get("capabilities")
+    if isinstance(caps, list) and caps:
+        return any(isinstance(c, str) and c.strip().lower() == "vision" for c in caps)
+    return None
+
+
+def remember_vision(base_url: str, model_id: str, vision: bool | None) -> None:
+    key = ((base_url or "").rstrip("/"), (model_id or "").strip().lower())
+    if not key[0] or not key[1]:
+        return
+    if isinstance(vision, bool):
+        _vision_cache[key] = vision
+    else:
+        _vision_cache.pop(key, None)
+
+
+def model_supports_vision(base_url: str, model_id: str) -> bool | None:
+    """Server-advertised vision support for `(base_url, model_id)`: True, False, or None (unknown)."""
+    key = ((base_url or "").rstrip("/"), (model_id or "").strip().lower())
+    return _vision_cache.get(key)
+
+
+def remember_reasoning_efforts(base_url: str, model_id: str, efforts: list[str]) -> None:
+    key = ((base_url or "").rstrip("/"), (model_id or "").strip().lower())
+    if not key[0] or not key[1]:
+        return
+    if efforts:
+        _efforts_cache[key] = list(efforts)
+    else:
+        _efforts_cache.pop(key, None)
+
+
+def reasoning_efforts_for(base_url: str, model_id: str) -> list[str]:
+    """Server-advertised reasoning_effort levels for (base_url, model_id), or [] if unknown."""
+    key = ((base_url or "").rstrip("/"), (model_id or "").strip().lower())
+    return list(_efforts_cache.get(key) or ())
+
+
 async def fetch_models(server: ModelServer, timeout: float = 10.0) -> tuple[list[str], dict]:
     """One server's OpenAI-compatible ``/models``: the ids, and each id's ``max_model_len`` (vLLM
     reports the length it was started with; others report nothing → None). Raises on any failure."""
@@ -256,6 +371,8 @@ async def fetch_models(server: ModelServer, timeout: float = 10.0) -> tuple[list
         ids.append(mid)
         n = m.get("max_model_len")
         context[mid] = int(n) if isinstance(n, (int, float)) and n else None
+        remember_reasoning_efforts(server.base_url, str(mid), _parse_reasoning_efforts(m.get("reasoning_efforts")))
+        remember_vision(server.base_url, str(mid), _parse_vision(m))
     return ids, context
 
 
@@ -470,19 +587,42 @@ def _live(server: ModelServer) -> ModelServer:
     return server
 
 
-def configured_parallel(server: ModelServer) -> int:
-    """How many calls `server` takes, from the LIVE settings (`_live`)."""
-    return clamp_parallel(_live(server).parallel)
+def configured_parallel(server: ModelServer, model: str = "") -> int:
+    """How many calls `server` takes, from the LIVE settings (`_live`). When `model` is given and
+    has a per-model override on `server`, that override wins; otherwise the server's `parallel`."""
+    live = _live(server)
+    if model and live.model_parallel:
+        want = plain(model).strip().lower()
+        if want:
+            for k, v in live.model_parallel.items():
+                if plain(k).strip().lower() == want:
+                    return clamp_parallel(v)
+    return clamp_parallel(live.parallel)
+
+
+def _parallel_for(server: ModelServer, model: str = "") -> int:
+    """Call `configured_parallel`, staying compatible with 1-arg test doubles (`lambda server: N`)."""
+    if not model:
+        return configured_parallel(server)
+    try:
+        return configured_parallel(server, model)
+    except TypeError:
+        return configured_parallel(server)
 
 
 def main_parallel(settings: Mapping) -> int:
     """How many calls the MAIN model's server takes at once, from `settings` (the live dict): its
-    configured `parallel`, never below one. Asks no one — the server is resolved from the listing
-    cache (`resolve_now`), the primary when that cannot tell. Never raises: a settings hiccup gives
-    one, the old serial behaviour."""
+    configured `parallel` (honouring any per-model override for the main model), never below one.
+    Asks no one — the server is resolved from the listing cache (`resolve_now`), the primary when
+    that cannot tell. Never raises: a settings hiccup gives one, the old serial behaviour."""
     try:
         servers = servers_from_settings(settings)
-        server, _, _ = resolve_now(effective_ref(None, settings), servers)
+        server, model, _ = resolve_now(effective_ref(None, settings), servers)
+        if model and server.model_parallel:
+            want = plain(model).strip().lower()
+            for k, v in server.model_parallel.items():
+                if plain(k).strip().lower() == want:
+                    return max(1, clamp_parallel(v))
         return max(1, clamp_parallel(server.parallel))
     except Exception:   # noqa: BLE001
         return 1
@@ -496,10 +636,32 @@ def _server_key(server) -> tuple[str, str] | None:
     return server.id, server.base_url.rstrip("/")
 
 
+def _models_conflict(server, model_a: str, model_b: str) -> bool:
+    """Whether `model_a` and `model_b` compete for slots on `server`.
+
+    Conservative: when either model is unnamed or equal, they conflict. When both are named,
+    different, and `models_coexist(server, a, b)` confirms disjoint Slipstream nodes, they do NOT
+    conflict (each node owns its own KV cache and slot budget).
+    """
+    a = plain(model_a).strip().lower() if model_a else ""
+    b = plain(model_b).strip().lower() if model_b else ""
+    if not a or not b or a == b:
+        return True
+    if isinstance(server, ModelServer):
+        try:
+            from glyph.router_control import models_coexist
+            if models_coexist(server, a, b):
+                return False
+        except Exception:   # noqa: BLE001
+            pass
+    return True
+
+
 @dataclass
 class _RunLoad:
     server: tuple[str, str] | None                         # where its orchestrator's calls go
-    branches: dict[tuple[str, str], int] = field(default_factory=dict)   # server → live branches
+    model: str = ""                                        # orchestrator's plain model id (lower)
+    branches: dict[tuple[tuple[str, str], str], int] = field(default_factory=dict)   # (server, model) → live branches
 
 
 #: The run the current task belongs to (its `ServerLoad` token), or None outside any run. Set by
@@ -509,29 +671,32 @@ _current_run: contextvars.ContextVar[int | None] = contextvars.ContextVar("glyph
 
 
 class ServerLoad:
-    """Process-wide: which runs are alive, on which server their orchestrator talks, and how many
-    branches each has running on each server — so a run can tell how many of a server's slots the
-    OTHER runs hold (`spare_slots`). Never raises — a bookkeeping hiccup must not stop a run."""
+    """Process-wide: which runs are alive, on which server (and model) their orchestrator talks,
+    and how many branches each has running on each `(server, model)` — so a run can tell how many
+    of a server/model's slots OTHER runs hold (`spare_slots`). On a multi-node Slipstream router,
+    coexisting models on disjoint nodes do not count against each other. Never raises — a
+    bookkeeping hiccup must not stop a run."""
 
     def __init__(self) -> None:
         self._runs: dict[int, _RunLoad] = {}
         self._next = 0
 
-    def register_run(self, server=None) -> int:
+    def register_run(self, server=None, *, model: str = "") -> int:
         """Count a run (+1 for its orchestrator on `server`) while it is alive, and make it the
         current task's run. `server` may be given later (`place`), once the run knows its model.
         Always pair with `release(token)` in a `finally`."""
         self._next += 1
         token = self._next
-        self._runs[token] = _RunLoad(_server_key(server))
+        self._runs[token] = _RunLoad(_server_key(server), plain(model).strip().lower() if model else "")
         _current_run.set(token)
         return token
 
-    def place(self, server, token: int | None = None) -> None:
-        """Say which server the current run's orchestrator talks to."""
+    def place(self, server, token: int | None = None, *, model: str = "") -> None:
+        """Say which server (and optionally model) the current run's orchestrator talks to."""
         run = self._runs.get(token if token is not None else _current_run.get())
         if run is not None:
             run.server = _server_key(server)
+            run.model = plain(model).strip().lower() if model else ""
 
     def release(self, token: int) -> None:
         """Stop counting the run. Idempotent."""
@@ -540,62 +705,76 @@ class ServerLoad:
             _current_run.set(None)
 
     @contextlib.contextmanager
-    def branch(self, server):
-        """While the block runs, one branch of the current run holds a sequence on `server`."""
+    def branch(self, server, *, model: str = ""):
+        """While the block runs, one branch of the current run holds a sequence on `(server, model)`."""
         run = self._runs.get(_current_run.get())
         key = _server_key(server)
         if run is None or key is None:
             yield
             return
-        run.branches[key] = run.branches.get(key, 0) + 1
+        bkey = (key, plain(model).strip().lower() if model else "")
+        run.branches[bkey] = run.branches.get(bkey, 0) + 1
         try:
             yield
         finally:
-            left = run.branches.get(key, 0) - 1
+            left = run.branches.get(bkey, 0) - 1
             if left > 0:
-                run.branches[key] = left
+                run.branches[bkey] = left
             else:
-                run.branches.pop(key, None)
+                run.branches.pop(bkey, None)
 
-    def own(self, server) -> int:
-        """Sequences the CURRENT run's orchestrator holds on `server`: 1 when it talks there, else 0.
-        It keeps calling while its background sub-agents run (`background_width`), so beside them
-        it is one more conversation on that server."""
+    def own(self, server, *, model: str = "") -> int:
+        """Sequences the CURRENT run's orchestrator holds on `server` that conflict with `model`:
+        1 when it talks there on a conflicting model, else 0. When the orchestrator and `model`
+        coexist on disjoint Slipstream nodes, returns 0."""
         key = _server_key(server)
         run = self._runs.get(_current_run.get())
-        return 1 if key is not None and run is not None and run.server == key else 0
+        if key is None or run is None or run.server != key:
+            return 0
+        return 1 if _models_conflict(server, run.model, model) else 0
 
-    def others(self, server) -> int:
-        """Sequences OTHER runs hold on `server`: each one's orchestrator (when it talks there) and
-        its live branches there."""
+    def others(self, server, *, model: str = "") -> int:
+        """Sequences OTHER runs hold on `server` that conflict with `model`: each one's
+        orchestrator and its live branches."""
         key = _server_key(server)
         mine = _current_run.get()
         if key is None:
             return 0
-        return sum((1 if run.server == key else 0) + run.branches.get(key, 0)
-                   for token, run in list(self._runs.items()) if token != mine)
+        total = 0
+        for token, run in list(self._runs.items()):
+            if token == mine:
+                continue
+            if run.server == key and _models_conflict(server, run.model, model):
+                total += 1
+            for (bserver, bmodel), cnt in list(run.branches.items()):
+                if bserver == key and _models_conflict(server, bmodel, model):
+                    total += cnt
+        return total
 
-    def my_branches(self, server) -> int:
-        """Branches the CURRENT run has live on `server` (its leaves, its sub-agents)."""
+    def my_branches(self, server, *, model: str = "") -> int:
+        """Branches the CURRENT run has live on `server` that conflict with `model`."""
         key = _server_key(server)
         run = self._runs.get(_current_run.get())
         if key is None or run is None:
             return 0
-        return run.branches.get(key, 0)
+        return sum(
+            cnt for (bserver, bmodel), cnt in list(run.branches.items())
+            if bserver == key and _models_conflict(server, bmodel, model)
+        )
 
 
 SERVER_LOAD = ServerLoad()
 
 
-def concurrent_budget(server, requested_n: int, window: int) -> tuple[int, int]:
+def concurrent_budget(server, requested_n: int, window: int, *, model: str = "") -> tuple[int, int]:
     """`(width, window)` for `requested_n` runs launched at once on `server`: the width is
-    `requested_n`, never above the server's live `parallel`, and each run keeps its window — the
-    server owns its KV cache and decides how to fit the sequences it runs. A `server` that is not a
-    ModelServer (a test double, an embedded client) → `(1, window)`. Never raises."""
+    `requested_n`, never above the server/model's live `parallel`, and each run keeps its window —
+    the server owns its KV cache and decides how to fit the sequences it runs. A `server` that is
+    not a ModelServer (a test double, an embedded client) → `(1, window)`. Never raises."""
     if not isinstance(server, ModelServer):
         return 1, window
     try:
-        return max(1, min(int(requested_n or 1), configured_parallel(server))), window
+        return max(1, min(int(requested_n or 1), _parallel_for(server, model))), window
     except Exception:   # noqa: BLE001
         return 1, window
 
@@ -603,20 +782,21 @@ def concurrent_budget(server, requested_n: int, window: int) -> tuple[int, int]:
 def background_width(orchestrator_server, subagent_server=None, *,
                      orchestrator_model: str = "", subagent_model: str = "") -> int:
     """How many background sub-agents one run may have running at once: the live `parallel` of the
-    server they call (`subagent_server`; None → the orchestrator's own), less one for the run's
-    orchestrator when it talks to that same server AND shares the same model/node pool. A
+    server/model they call (`subagent_server`; None → the orchestrator's own), less one for the
+    run's orchestrator when it talks to that same server AND shares the same model/node pool. A
     background sub-agent does not stop it: it keeps calling the server while they run. Four
     sub-agents beside it on four slots were five conversations, and a server that keeps each
     conversation's prompt cache in a slot (vengine) evicted one for another — every 70k-token prompt
     prefilled from scratch (11/10, ~44 s each). When the orchestrator and sub-agents use two
     different co-schedulable models on a multi-node Slipstream router, they run on separate nodes
-    and do not share a KV cache, so sub-agents get the full `parallel` slots.
+    and do not share a KV cache, so sub-agents get the full `parallel` slots for their model.
     A server that is not a ModelServer (a test double, an embedded client) → 1. Never raises."""
     server = orchestrator_server if subagent_server is None else subagent_server
     if not isinstance(server, ModelServer):
         return 1
+    target_model = subagent_model or orchestrator_model
     try:
-        parallel = configured_parallel(server)
+        parallel = _parallel_for(server, target_model)
     except Exception:   # noqa: BLE001
         return 1
     if _server_key(server) == _server_key(orchestrator_server):
@@ -633,56 +813,70 @@ def background_width(orchestrator_server, subagent_server=None, *,
     return max(1, parallel)
 
 
-def spare_slots(server) -> int:
-    """How many sub-agents `server` could still run now: its live `parallel` minus what every OTHER
-    run holds there (`SERVER_LOAD.others`) and minus this run's own orchestrator when it talks there
-    (`SERVER_LOAD.own`) — `delegate` runs its sub-agents in the background, so the orchestrator
-    keeps calling beside them, the same one-slot reserve `background_width` keeps. 0 for a server
-    that is not a ModelServer (a test double, an embedded client). Never raises."""
-    if not isinstance(server, ModelServer):
-        return 0
+def _load_call(fn, server, model: str):
+    if not model:
+        return fn(server)
     try:
-        return max(0, configured_parallel(server) - SERVER_LOAD.others(server)
-                   - SERVER_LOAD.own(server))
-    except Exception:   # noqa: BLE001
-        return 0
+        return fn(server, model=model)
+    except TypeError:
+        return fn(server)
 
 
-def reply_slots(server) -> int:
-    """How many calls `server` could take now for a reply from THIS run's orchestrator, beside its
-    own running work: its live `parallel` minus every other run's sequences there and this run's
-    own branches (its leaves and sub-agents). The orchestrator itself is not counted — while its
-    work runs it is idle, and the reply is its own call. 0 for a server that is not a ModelServer.
+def spare_slots(server, *, model: str = "") -> int:
+    """How many sub-agents `server` (for `model`, when given) could still run now: its live
+    `parallel` minus what every OTHER run holds on conflicting models (`SERVER_LOAD.others`) and
+    minus this run's own orchestrator when it conflicts there (`SERVER_LOAD.own`). On a multi-node
+    Slipstream router where `model` coexists with the orchestrator on a disjoint node, the
+    orchestrator does not consume one of `model`'s slots. 0 for a server that is not a ModelServer.
     Never raises."""
     if not isinstance(server, ModelServer):
         return 0
     try:
-        return max(0, configured_parallel(server) - SERVER_LOAD.others(server)
-                   - SERVER_LOAD.my_branches(server))
+        return max(0, _parallel_for(server, model)
+                   - _load_call(SERVER_LOAD.others, server, model)
+                   - _load_call(SERVER_LOAD.own, server, model))
+    except Exception:   # noqa: BLE001
+        return 0
+
+
+def reply_slots(server, *, model: str = "") -> int:
+    """How many calls `server` could take now for a reply from THIS run's orchestrator (`model`),
+    beside its own running work: its live `parallel` minus every other run's conflicting sequences
+    there and this run's own conflicting branches. When workers run a coexisting model on a disjoint
+    Slipstream node, they do not block orchestrator replies. 0 for a non-ModelServer. Never raises."""
+    if not isinstance(server, ModelServer):
+        return 0
+    try:
+        return max(0, _parallel_for(server, model)
+                   - _load_call(SERVER_LOAD.others, server, model)
+                   - _load_call(SERVER_LOAD.my_branches, server, model))
     except Exception:   # noqa: BLE001
         return 0
 
 
 def main_spare_slots(settings: Mapping) -> int:
-    """`spare_slots` of the MAIN model's server, resolved as `main_parallel` resolves it — what a
-    run of the main model would find now, for a caller outside any run (the plugin listing). Asks
-    no one (`resolve_now` reads the listing cache). Never raises."""
+    """`spare_slots` of the sub-agent (or main) server, resolved as `main_parallel` resolves it —
+    what a run would find now, for a caller outside any run (the plugin listing). Asks no one
+    (`resolve_now` reads the listing cache). Never raises."""
     try:
         servers = servers_from_settings(settings)
-        server, _, _ = resolve_now(effective_ref(None, settings), servers)
-        return spare_slots(server)
+        exec_raw = str(settings.get("execution_model") or "")
+        ref = exec_raw if honoured_role(exec_raw, settings) else effective_ref(None, settings)
+        server, model, _ = resolve_now(ref, servers)
+        return spare_slots(server, model=model)
     except Exception:   # noqa: BLE001
         return 0
 
 
 def client_parallel(client) -> int:
-    """How many runs a model client's server takes at once: its live `parallel` slots. A client
-    that carries no known server (a test double, an embedded use) → 1, i.e. one at a time. Never
-    raises — a settings hiccup must not stop the run that asked."""
+    """How many runs a model client's server takes at once: its live `parallel` slots (honouring
+    any per-model override for `client.model`). A client that carries no known server (a test
+    double, an embedded use) → 1, i.e. one at a time. Never raises."""
     server = getattr(client, "server", None)
     if isinstance(server, ModelServer):
         try:
-            return max(1, configured_parallel(server))
+            model = getattr(client, "model", "") or ""
+            return max(1, _parallel_for(server, model))
         except Exception:   # noqa: BLE001
             return 1
     return 1
@@ -690,11 +884,11 @@ def client_parallel(client) -> int:
 
 def limiter_for(server: ModelServer, model: str = "") -> asyncio.Semaphore:
     """The semaphore every model call to `server` waits on — one per (id, base_url), with the
-    configured `parallel` slots. On a multi-node Slipstream router, a partial-cluster (e.g. 1-node)
-    model gets its own per-model semaphore so two models running on different nodes stream in true
-    parallel without blocking or starving each other. When the configured size changes, new calls
-    get a new semaphore of the new size; calls already holding or waiting on the old one finish on
-    it, uninterrupted."""
+    configured `parallel` slots (honouring per-model overrides). On a multi-node Slipstream router,
+    a partial-cluster (e.g. 1-node) model gets its own per-model semaphore so two models running on
+    different nodes stream in true parallel with their own slot budgets without blocking or starving
+    each other. When the configured size changes, new calls get a new semaphore of the new size;
+    calls already holding or waiting on the old one finish on it, uninterrupted."""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -704,11 +898,11 @@ def limiter_for(server: ModelServer, model: str = "") -> asyncio.Semaphore:
         try:
             from glyph.router_control import is_independent_model
             if is_independent_model(server, model):
-                partition = model.lower()
+                partition = plain(model).strip().lower()
         except Exception:   # noqa: BLE001
             pass
     key = (id(loop) if loop is not None else 0, server.id, server.base_url, partition)
-    size = configured_parallel(server)
+    size = _parallel_for(server, model)
     hit = _limiters.get(key)
     if hit is not None:
         ref, n, sem = hit
@@ -740,6 +934,8 @@ class ChatModel:
     nodes: list[str] = field(default_factory=list)
     placements: list[dict] = field(default_factory=list)
     mem_gb: float | None = None
+    reasoning_efforts: list[str] = field(default_factory=list)
+    vision: bool | None = None
 
 
 @dataclass
@@ -756,6 +952,8 @@ _chat_cache: dict[tuple[str, str], tuple[float, ServerModels]] = {}
 
 def reset_chat_listing() -> None:
     _chat_cache.clear()
+    _efforts_cache.clear()
+    _vision_cache.clear()
 
 
 def _chat_models(server: ModelServer, data) -> list[ChatModel]:
@@ -767,11 +965,17 @@ def _chat_models(server: ModelServer, data) -> list[ChatModel]:
         if e.get("kind", "llm") != "llm":
             continue
         n, status, flag = e.get("max_model_len"), e.get("status"), e.get("concurrent_with_video")
+        effs = _parse_reasoning_efforts(e.get("reasoning_efforts"))
+        vis = _parse_vision(e)
+        remember_reasoning_efforts(server.base_url, str(e["id"]), effs)
+        remember_vision(server.base_url, str(e["id"]), vis)
         out.append(ChatModel(
             id=str(e["id"]), ref=f"{server.id}{SEPARATOR}{e['id']}",
             status=status if isinstance(status, str) else None,
             context=int(n) if isinstance(n, (int, float)) and not isinstance(n, bool) and n else None,
-            concurrent_with_video=flag if isinstance(flag, bool) else None))
+            concurrent_with_video=flag if isinstance(flag, bool) else None,
+            reasoning_efforts=effs,
+            vision=vis))
     return out
 
 
@@ -794,6 +998,8 @@ def _apply_router_status(server: ModelServer, sm: ServerModels, rstatus) -> Serv
             nodes=list(rm.nodes),
             placements=[{"nodes": list(p.nodes), "mem_gb": p.mem_gb} for p in rm.placements],
             mem_gb=rm.mem_gb,
+            reasoning_efforts=list(m.reasoning_efforts),
+            vision=m.vision,
         ))
     nodes_dict = {k: asdict(v) for k, v in rstatus.nodes.items()}
     return ServerModels(sm.id, sm.name, sm.reachable, merged, router_nodes=nodes_dict)

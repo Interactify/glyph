@@ -786,3 +786,40 @@ async def test_i2_the_sweep_removes_worktrees_and_keeps_only_branches_with_work(
     assert not Path(empty.path).exists() and not Path(busy.path).exists()
     assert _sh_out("branch", "--list", "glyph/sub/*", "--format=%(refname:short)",
                    cwd=repo).split() == ["glyph/sub/work1"]
+
+
+async def test_glyph_metadata_never_blocks_branching_or_landing(tmp_path):
+    """Updating `.glyph/PLAN.md` mid-run (tracked or untracked) must never block worktrees or
+    sub-agent landing (regression from 2026-12-19 td-glm & td-qwen-glm)."""
+    repo = _probe_repo(tmp_path / "r")
+    glyph_dir = repo / ".glyph"
+    glyph_dir.mkdir()
+    plan_file = glyph_dir / "PLAN.md"
+    plan_file.write_text("# Plan v1\n")
+    # Untracked `.glyph/PLAN.md` does not block branching
+    assert branching_blocker(str(repo), []) is None
+
+    # Track `.glyph/PLAN.md`, commit it, then modify it while a worker runs on a branch
+    _sh("add", ".glyph/PLAN.md", cwd=repo)
+    _sh("commit", "-qm", "track plan", cwd=repo)
+    assert branching_blocker(str(repo), []) is None
+
+    data = tmp_path / "d"
+    wt = await prepare(str(repo), "w1", data)
+    (Path(wt.path) / "feature.js").write_text("export const x = 1;\n")
+    shas = await collect(wt, "add feature", "t")
+    assert len(shas) == 1
+
+    # Orchestrator updates `.glyph/PLAN.md` while worker finishes — checkout is dirty ONLY in `.glyph/`
+    plan_file.write_text("# Plan v2 (m1 done)\n")
+    assert branching_blocker(str(repo), []) is None
+
+    lock = asyncio.Lock()
+    out = await land(wt, lock)
+    assert isinstance(out, Landed), out
+    assert (repo / "feature.js").read_text() == "export const x = 1;\n"
+    assert plan_file.read_text() == "# Plan v2 (m1 done)\n"
+
+    # Real tracked code changes still block branching as before
+    (repo / "feature.js").write_text("export const x = 2;\n")
+    assert branching_blocker(str(repo), []) == "the working tree has uncommitted changes"

@@ -19,6 +19,7 @@ import uuid
 
 EPOCH = uuid.uuid4().hex
 PROGRESS_CAP = 4096
+TOOL_DELTA_CAP = 131_072
 RESULT_CAP = 8192
 TAIL_CAP_BYTES = 4_000_000
 
@@ -93,11 +94,30 @@ class LiveRegistry:
             last["text"] = str(data.get("text", ""))[-PROGRESS_CAP:]
             last["seq"] = data["seq"]
             self._bytes[sid] += _size(last) - before
+        elif (t == "tool_call_delta" and last is not None and last.get("type") == t
+              and _voice(last) == _voice(data) and last.get("index") == data.get("index")
+              and last["seq"] == data["seq"] - 1):
+            before = _size(last)
+            if data.get("reset"):
+                last["args_delta"] = str(data.get("args_delta", ""))[:TOOL_DELTA_CAP]
+                last["reset"] = True
+            else:
+                cur = str(last.get("args_delta", ""))
+                if len(cur) < TOOL_DELTA_CAP:
+                    last["args_delta"] = (cur + str(data.get("args_delta", "")))[:TOOL_DELTA_CAP]
+            if data.get("id"):
+                last["id"] = data["id"]
+            if data.get("tool"):
+                last["tool"] = data["tool"]
+            last["seq"] = data["seq"]
+            self._bytes[sid] += _size(last) - before
         else:
             entry = dict(data)
             entry["seq_first"] = data["seq"]
             if t == "tool_call_progress":
                 entry["text"] = str(entry.get("text", ""))[-PROGRESS_CAP:]
+            elif t == "tool_call_delta":
+                entry["args_delta"] = str(entry.get("args_delta", ""))[:TOOL_DELTA_CAP]
             elif t == "tool_call_result":
                 raw = json.dumps(entry.get("result"), default=str)
                 if len(raw) > RESULT_CAP:
@@ -116,7 +136,7 @@ class LiveRegistry:
                 self._sticky[sid] = True
             else:
                 # Released by something already here, so written once that is: by `now` at most.
-                held = now if gone.get("type") in _TOKENS + _STEP + _STATE else gone["seq"]
+                held = now if gone.get("type") in _TOKENS + _STEP + _STATE + ("tool_call_delta",) else gone["seq"]
                 self._evicted[sid] = max(self._evicted.get(sid, 0), held)
 
     def begin(self, session_id: str) -> None:
@@ -159,6 +179,14 @@ class LiveRegistry:
             # its text is carried, not written, until its writer is
             return not any(w.get("type") in _WRITES[t] and _voice(w) == _voice(e) and done(w)
                            for w in later)
+        if t == "tool_call_delta":
+            if ended:
+                return False
+            return not any(
+                w.get("type") in ("tool_call_start", "assistant_message_complete", "run_finished")
+                and _voice(w) == _voice(e) and done(w)
+                for w in later
+            )
         if t in _STEP:
             # By id AND voice: one voice runs parallel calls, and local models reuse `call_0`.
             return not any(w.get("type") == "tool_call_result" and w.get("id") == e.get("id")

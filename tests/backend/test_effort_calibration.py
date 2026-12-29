@@ -265,3 +265,20 @@ def test_stored_samples_are_recalibrated_on_read():
     levels = cal.levels_for("http://omlx:8080/v1", "Qwen4-35B-A3B")
     assert levels["low"] == "low"
     assert cal.describe("http://omlx:8080/v1", "Qwen4-35B-A3B")["low"] == "thinks ~534 chars"
+
+
+def test_pinned_calibration_entry_is_not_overwritten_on_read():
+    cal._write({cal.key("http://s/v1", "GLM-5.3-Flash-2.5bpw"): {
+        "pinned": True,
+        "wire": {"low": "low", "medium": "high", "high": ""},
+        "chars": {"off": 0, "low": 269, "medium": 456, "high": 16002},
+        "same_as": {},
+        "off_thinks": False,
+        "samples": {
+            "off": [0, 0, 0], "": [16014, 1710, 16002], "low": [269, 509, 192],
+            "high": [456, 928, 355], "medium": [14738, 1585, 9366], "minimal": [4696, 16005, 16001],
+        },
+    }})
+    assert cal.levels_for("http://s/v1", "GLM-5.3-Flash-2.5bpw") == {
+        "low": "low", "medium": "high", "high": ""
+    }

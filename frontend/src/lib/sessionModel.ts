@@ -74,6 +74,19 @@ export function findModel(l: ChatModels | null, ref: string): { server: ChatServ
 /** The part of a ref after "<server>::" — what the pill shows when the listing does not know it. */
 export const modelIdOf = (ref: string): string => ref.split('::').pop() ?? ref
 
+/** Server-advertised `reasoning_efforts` for a model ref (qualified or plain), or [] if none. */
+export function effortsForModel(l: ChatModels | null, ref: string | null | undefined): string[] {
+  if (!l || !ref) return []
+  const hit = findModel(l, ref)
+  if (hit?.model.reasoning_efforts?.length) return hit.model.reasoning_efforts
+  const plain = modelIdOf(ref).toLowerCase()
+  for (const server of l.servers) {
+    const model = server.models.find((m) => m.id.toLowerCase() === plain)
+    if (model?.reasoning_efforts?.length) return model.reasoning_efforts
+  }
+  return []
+}
+
 /** 850000 → "850k", 262144 → "262k". */
 export function compactContext(n: number | null | undefined): string {
   if (!n) return ''

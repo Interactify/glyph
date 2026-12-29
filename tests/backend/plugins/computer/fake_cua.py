@@ -153,6 +153,8 @@ class FakeState:
     connections: int = 0                    # driver connections made so far (one per McpManager)
     ended: set[int] = field(default_factory=set)   # connections whose implicit session has ended
     every_session_ends: bool = False        # a new connection's session is ended too
+    expired_captures: set[str] = field(default_factory=set)
+    screenshot_size_override: tuple[int, int] | None = None
 
     def end_session(self) -> None:
         """The driver ended the latest connection's implicit session (its idle TTL, 22/10)."""
@@ -261,12 +263,17 @@ def make_fake_cua(state: FakeState) -> FastMCP:
         data["snapshot_id"] = f"s{state.snapshot_seq:08x}"
         data["capture_id"] = f"cap-{state.snapshot_seq}"
         data["app_name"], data["window_title"] = app.name, win["title"]
+        img_b64 = CALC_B64
+        if state.screenshot_size_override is not None:
+            w, h = state.screenshot_size_override
+            data["screenshot_width"], data["screenshot_height"] = w, h
+            img_b64 = base64.b64encode(png(w, h)).decode()
         image = None
         if include_screenshot is not False:
             if state.image_mode == "json":
-                data["screenshot"] = CALC_B64
+                data["screenshot"] = img_b64
             else:
-                image = CALC_B64
+                image = img_b64
         else:
             for k in ("screenshot_width", "screenshot_height", "screenshot_scale"):
                 data.pop(k, None)
@@ -298,6 +305,13 @@ def make_fake_cua(state: FakeState) -> FastMCP:
                     from_zoom: bool | None = None, debug_image_out: str | None = None) -> CallToolResult:
         if state.click_delay:
             await asyncio.sleep(state.click_delay)
+        if capture_id and capture_id in state.expired_captures:
+            return CallToolResult(
+                content=[TextContent(type="text", text="capture binding failed: capture has expired. Not dispatching click.")],
+                structuredContent={"ok": False, "effect": "refused",
+                                   "error": "capture binding failed: capture has expired. Not dispatching click."},
+                isError=True,
+            )
         return act("click")
 
     @srv.tool()

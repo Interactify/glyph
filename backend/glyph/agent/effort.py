@@ -11,8 +11,76 @@ from __future__ import annotations
 
 import statistics
 
-# What the person picks from, in the order they mean. "off" disables thinking outright.
+# What the person picks from by default when a server does not advertise per-model levels.
 LADDER: tuple[str, ...] = ("off", "low", "medium", "high")
+
+# All named levels accepted across models whose servers advertise `reasoning_efforts` (e.g. Slipstream).
+KNOWN_LEVELS: tuple[str, ...] = ("off", "low", "medium", "high", "xhigh", "max")
+
+# Canonical ordering used when snapping a chosen level to the closest level a model actually supports.
+EFFORT_ORDER: tuple[str, ...] = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+_ORDER_IDX: dict[str, int] = {lv: i for i, lv in enumerate(EFFORT_ORDER)}
+
+
+def snap_to_advertised(level: str, advertised: list[str] | tuple[str, ...] | None) -> str:
+    """Map a normalized `level` onto the closest level present in `advertised`.
+
+    Prevents sending unsupported values (e.g. `"medium"` to GLM-5.3 / Qwen4 which only advertise
+    `off/low/high/max`, `"high"` to Qwen3.8 which advertises `off/low/medium/xhigh`, or `"off"` to
+    Muse-Glimmer which advertises `low/medium/high/xhigh` and cannot turn thinking off).
+
+    Rules:
+    - Exact match wins verbatim.
+    - `"off"` without `"off"` in `advertised` snaps to the lowest advertised level (e.g. `"low"`).
+    - Any thinking level snaps to the closest thinking level in `advertised` (never down to `"off"`
+      when thinking levels exist), breaking equidistant ties upward so e.g. `"medium"` → `"high"`
+      on GLM-5.3/Qwen4 and `"high"` → `"xhigh"` on Qwen3.8.
+    """
+    if not level or not advertised:
+        return level
+    avail: list[str] = []
+    seen: set[str] = set()
+    for item in advertised:
+        if isinstance(item, str):
+            s = item.strip().lower()
+            if s and s not in seen:
+                seen.add(s)
+                avail.append(s)
+    if not avail:
+        return level
+    norm = level.strip().lower()
+    if norm in seen:
+        return norm
+    known_avail = [a for a in avail if a in _ORDER_IDX]
+    if not known_avail:
+        return avail[0]
+    known_avail.sort(key=lambda a: _ORDER_IDX[a])
+    if norm == "off":
+        return known_avail[0]
+    thinking_avail = [a for a in known_avail if a != "off"]
+    pool = thinking_avail or known_avail
+    want_idx = _ORDER_IDX.get(norm)
+    if want_idx is None:
+        return pool[0]
+    # Primary key: smallest distance on EFFORT_ORDER; tie-breaker: prefer higher index (-idx).
+    return min(pool, key=lambda a: (abs(_ORDER_IDX[a] - want_idx), -_ORDER_IDX[a]))
+
+# Model roles that accept a per-role reasoning effort override in Settings.
+# Empty "" means inherit from the orchestrator/run (except `utility`, whose default is "off").
+EFFORT_ROLES: tuple[str, ...] = ("decomposition", "verification", "execution", "utility", "escalation")
+
+
+def normalize_role_efforts(raw: object) -> dict[str, str]:
+    """Sanitise a role -> effort mapping from Settings / API / DB."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for role in EFFORT_ROLES:
+        if role in raw:
+            v = normalize_effort(raw.get(role))
+            if v:
+                out[role] = v
+    return out
 
 # Stored rows from the five-level ladder. `minimal` sat between low and medium on qwen3.8 only.
 _ALIASES: dict[str, str] = {"minimal": "low"}
@@ -53,16 +121,20 @@ def effort_wire(value: str | None, levels: dict[str, str] | None = None) -> str 
     return value
 
 
-def normalize_effort(value: object) -> str:
+def normalize_effort(value: object, allowed: tuple[str, ...] | list[str] | None = None) -> str:
     """Clean a value arriving from an API/DB/UI boundary. Unknown input becomes "" (inherit)
     rather than raising, so a stale client or hand-edited DB row can never wedge a run.
 
-    The value is not guaranteed to be a string: a stale queue row or a hand-edited DB row can hold
-    anything. Coerce to str before stripping — an int/float/bool/list/dict must fall through to ""
-    like any other junk, not raise and take the whole request down with it."""
+    When `allowed` is given (server-advertised `reasoning_efforts` for a model), any level in
+    `allowed` is accepted verbatim (including e.g. `minimal`, `xhigh`, `max`). Otherwise accepts
+    any standard level in `KNOWN_LEVELS` (with legacy `minimal` -> `low`)."""
     v = str(value or "").strip().lower()
+    if allowed:
+        norm_allowed = {str(x).strip().lower() for x in allowed if isinstance(x, str) and x.strip()}
+        if v in norm_allowed:
+            return v
     v = _ALIASES.get(v, v)
-    return v if v in LADDER else ""
+    return v if v in KNOWN_LEVELS else ""
 
 
 def _same(a: float, b: float) -> bool:

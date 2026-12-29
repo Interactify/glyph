@@ -1,5 +1,6 @@
 import { forwardRef, memo, useEffect, useImperativeHandle, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { useSessionFlags, useSessions } from '../store/sessions'
+import { effortsForModel, useChatModels } from '../lib/sessionModel'
 import { useProjects } from '../store/projects'
 import { useSettings } from '../store/settings'
 import { useParts } from '../store/parts'
@@ -104,13 +105,18 @@ export const Composer = memo(forwardRef<ComposerHandle, {
   const skills = useKnowledge((s) => s.skills)
   // What each level measured on the configured model — the names alone do not order themselves.
   const effortHints = useSettings((s) => s.settings.effort_levels)
+  const effortOptionsSetting = useSettings((s) => s.settings.effort_options)
+  const sessionModel = useSessions((s) => s.sessions.find((x) => x.id === sessionId)?.model ?? '')
+  const chatListing = useChatModels((s) => s.listing)
+  const listedSessionEfforts = effortsForModel(chatListing, sessionModel || chatListing?.follow?.ref)
+  const effortOptions = listedSessionEfforts.length ? listedSessionEfforts : effortOptionsSetting
   // Built only for text that starts with "/" — ordinary typing never builds a list.
   const items = useMemo(() => (input.startsWith('/')
     ? slashCompletions(input, {
         skills: skills.filter((s) => s.enabled).map((s) => slugify(s.name)),
-        inherited: effortInherited, inheritedFrom: effortInheritedFrom, effortHints,
+        inherited: effortInherited, inheritedFrom: effortInheritedFrom, effortHints, effortOptions,
       })
-    : null), [input, skills, effortInherited, effortInheritedFrom, effortHints])
+    : null), [input, skills, effortInherited, effortInheritedFrom, effortHints, effortOptions])
   const [sugIdx, setSugIdx] = useState(0)
   const [dismissed, setDismissed] = useState(false)
   const listOpen = !!(items && items.length > 0 && !dismissed)

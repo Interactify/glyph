@@ -156,6 +156,10 @@ class FilesTool(Tool):
         #: the issue desk's fix kind (agent/desk_kinds.py). The engine rewires those two after a
         #: kind's wiring, so the confinement cannot live in them.
         self.confined_to: str | None = None
+        #: When True (set for branched worktree sub-agents), writes outside `_within_base` are
+        #: refused outright without consulting `approver` — even when session auto-approve is on,
+        #: a worktree worker must never escape its worktree and write into the main checkout.
+        self.hard_write_boundary: bool = False
         #: Within `confined_to`: why a path may not be written (None = it may) — the fix kind keeps
         #: `.git/` and the files that define the repository's checks out of the Worker's reach.
         self.refuse_path = None
@@ -305,9 +309,17 @@ class FilesTool(Tool):
                     f"must not write there. Solve it from your own component through '{_owner}'s "
                     f"public interface — or, if that interface is missing what you need, say so in "
                     f"your final message instead of reaching across.")
-        # Stay inside the project folder. Touching anything outside it asks the user first.
-        if not self._within_base(p) and self.approver is not None:
-            if not await self.approver(str(p), action):
+        # Stay inside the project folder. For a branched worktree sub-agent (`hard_write_boundary`),
+        # writing outside the worktree is a hard refusal — auto-approve must never let a parallel
+        # worker escape its worktree and pollute the main checkout.
+        if not self._within_base(p):
+            if self.hard_write_boundary:
+                abs_base = self._abs_base_dir() or str(self.base_dir)
+                return (f"'{p}' is outside the project directory (your isolated git worktree {abs_base}). "
+                        "Never write to the original checkout or outside this worktree — "
+                        f"use relative paths inside {abs_base}; your changes are committed "
+                        "and landed automatically when you finish.")
+            if self.approver is not None and not await self.approver(str(p), action):
                 abs_base = self._abs_base_dir() or str(self.base_dir)
                 return (f"'{p}' is outside the project directory {abs_base} and was not approved. "
                         "The path itself exists/is fine — it is simply OUTSIDE the approved project "
@@ -744,16 +756,13 @@ class DelegateTool(Tool):
     # Carries what was the `orchestrator` contributor (_ORCHESTRATOR_DIRECTIVE): the guidance
     # arrives with the tool it is about, and costs nothing in a run that has no delegate.
     description = ("Hand a self-contained subtask to a fresh sub-agent with its own context. It "
-                  "starts at once and runs in the BACKGROUND: this call returns immediately, and "
-                  "the sub-agent's report arrives later as a message tagged [Glyph · "
-                  "subagent_report]. Start every independent piece now — together in `tasks`, or "
-                  "one call per reply; either way they run at the same time — then keep working "
-                  "(not on files a writing sub-agent changes), or end your reply to wait. Small, simple tasks you do yourself. "
-                  "Pick the `playbook` that fits each piece, and compile the results into one "
-                  "answer. What comes back is a REPORT, not a fact: before you act on it, or "
-                  "write it into anything durable, check it with the cheapest check that would "
-                  "fail if the report were wrong — open the file it names, grep for the symbol it "
-                  "claims exists, run the measurement again.")
+                  "starts at once in the BACKGROUND and returns immediately; its report arrives "
+                  "later tagged [Glyph · subagent_report]. Start independent pieces together in "
+                  "`tasks` or one call per reply, then keep working on untouched files or end your "
+                  "reply to wait (never poll the filesystem). Writing sub-agents run in isolated "
+                  "git worktrees: pass relative paths and checks independent of sibling workers. "
+                  "Do small tasks yourself. Pick the matching `playbook`, compile results into one "
+                  "answer, and verify each report with the cheapest check that would fail if wrong.")
     args_model = DelegateArgs
     # The sub-agent runs to completion, as the description above promises. Its bound is its own
     # step cap, not a wall clock: both delegated reviewers on a real four-repo review were cut

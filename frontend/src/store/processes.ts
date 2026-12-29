@@ -18,6 +18,8 @@ export const useProcesses = create<ProcessesState>((set) => ({
       const history = s.history.filter((r) => r.id !== rec.id)
       return rec.status === 'running'
         ? { running: [rec, ...running] }
-        : { running, history: [rec, ...history] }
+        : rec.kind === 'container'
+          ? { running }
+          : { running, history: [rec, ...history] }
     }),
 }))

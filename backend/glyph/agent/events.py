@@ -49,6 +49,20 @@ class AssistantMessageComplete(BaseModel):
     at: float | None = None
 
 
+class ToolCallDelta(BaseModel):
+    """Incremental arguments streamed by the LLM while composing a tool call (e.g. Slipstream
+    streaming a `files` write/edit/append call before `tool_call_start` fires).
+    Live-only: NOT persisted — once the turn completes, `tool_call_start` + `tool_call_result`
+    replace it."""
+    type: Literal["tool_call_delta"] = "tool_call_delta"
+    index: int = 0
+    id: str = ""
+    tool: str = ""
+    args_delta: str = ""
+    reset: bool = False
+    delegation_id: str | None = None  # set by the emit wrapper for sub-agent runs
+
+
 class ToolCallStart(BaseModel):
     type: Literal["tool_call_start"] = "tool_call_start"
     id: str

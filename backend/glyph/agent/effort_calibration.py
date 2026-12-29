@@ -79,6 +79,8 @@ def _entry(base_url: str, model: str) -> dict | None:
     e = _read().get(key(base_url, model))
     if not isinstance(e, dict):
         return None
+    if e.get("pinned"):
+        return e
     samples = e.get("samples")
     if isinstance(samples, dict) and samples:
         # Re-apply calibrate() to stored raw samples so calibration-logic fixes take effect

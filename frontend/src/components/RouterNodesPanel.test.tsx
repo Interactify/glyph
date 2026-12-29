@@ -186,6 +186,51 @@ describe('RouterNodesPanel', () => {
     const { container } = render(<RouterNodesPanel serverId="ollama" />)
     expect(container.firstChild).toBeNull()
   })
+
+  it('lets user configure per-model parallel slots and shows per-model live load & speed', async () => {
+    useRouterStatus.setState({ byServer: { slip: ROUTER_STATUS } })
+    useSettings.setState({
+      settings: {
+        ...useSettings.getState().settings,
+        model_servers: [{
+          id: 'slip', name: 'Slipstream', base_url: 'http://router:8080/v1', api_key: '', parallel: 4,
+          model_parallel: { 'Qwen4-35B-A3B': 8 },
+        }],
+      },
+    })
+    useLlmQueue.setState({
+      calls: [{ id: 'c1', model: 'GLM-5.3-Flash-2.5bpw', state: 'running', since: 1, elapsed_ms: 500, server: 'slip' }],
+      speed: {
+        slip: {
+          tok_s: 36, ttft_ms: 400, model: 'GLM-5.3-Flash-2.5bpw', samples: 2, at: 1000,
+          models: {
+            'GLM-5.3-Flash-2.5bpw': { tok_s: 36, ttft_ms: 400, model: 'GLM-5.3-Flash-2.5bpw', samples: 2, at: 1000, streams: 1 },
+          },
+        },
+      },
+    })
+    const patchSpy = vi.spyOn(api, 'setServerModelParallel').mockResolvedValue({
+      ok: true,
+      model_parallel: { 'Qwen4-35B-A3B': 6 },
+      model_servers: [{
+        id: 'slip', name: 'Slipstream', base_url: 'http://router:8080/v1', api_key: '', parallel: 4,
+        model_parallel: { 'Qwen4-35B-A3B': 6 },
+      }],
+    })
+
+    render(<RouterNodesPanel serverId="slip" serverName="Slipstream" />)
+
+    // Active model chip on node-north shows live 1/4 + 36 tok/s
+    const north = screen.getByTestId('router-node-node-north')
+    expect(north.textContent).toContain('1/4')
+    expect(north.textContent).toContain('36 tok/s')
+
+    // Per-model slot dropdown shows saved override (8) and persists changes
+    const qwenSlots = screen.getByTestId('router-model-slots-Qwen4-35B-A3B') as HTMLSelectElement
+    expect(qwenSlots.value).toBe('8')
+    fireEvent.change(qwenSlots, { target: { value: '6' } })
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith('slip', 'Qwen4-35B-A3B', 6))
+  })
 })
 
 describe('TopBar Slipstream popover', () => {
@@ -200,6 +245,39 @@ describe('TopBar Slipstream popover', () => {
     const popover = screen.getByTestId('router-popover')
     expect(within(popover).getByTestId('router-node-node-north')).toBeTruthy()
     expect(within(popover).getByTestId('router-node-node-south')).toBeTruthy()
+  })
+
+  it('sums disjoint coexisting model slot budgets in the TopBar pill meter', () => {
+    const bothLoaded: RouterStatus = {
+      ...ROUTER_STATUS,
+      models: ROUTER_STATUS.models.map((m) =>
+        m.id === 'Qwen4-35B-A3B' ? { ...m, state: 'ready', nodes: ['node-south'] } : m,
+      ),
+    }
+    useRouterStatus.setState({ byServer: { slip: bothLoaded } })
+    useSettings.setState({
+      settings: {
+        ...useSettings.getState().settings,
+        model_servers: [{
+          id: 'slip', name: 'Slipstream', base_url: 'http://router:8080/v1', api_key: '', parallel: 4,
+          model_parallel: { 'Qwen4-35B-A3B': 8 },
+        }],
+      },
+    })
+    useLlmQueue.setState({
+      calls: [
+        { id: 'g1', model: 'GLM-5.3-Flash-2.5bpw', state: 'running', since: 1, elapsed_ms: 100, server: 'slip' },
+        { id: 'q1', model: 'Qwen4-35B-A3B', state: 'running', since: 1, elapsed_ms: 100, server: 'slip' },
+        { id: 'q2', model: 'Qwen4-35B-A3B', state: 'running', since: 1, elapsed_ms: 100, server: 'slip' },
+      ],
+      speed: {},
+    })
+
+    render(<TopBar sessionId="s1" connected />)
+    const pill = screen.getByTestId('server-pill-Slipstream')
+    expect(within(pill).getByTestId('slot-meter').textContent).toContain('3/12')
+    expect(pill.getAttribute('title')).toContain('GLM-5.3-Flash-2.5bpw (node-north) 1/4')
+    expect(pill.getAttribute('title')).toContain('Qwen4-35B-A3B (node-south) 2/8')
   })
 })
 

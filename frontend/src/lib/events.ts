@@ -22,6 +22,7 @@ export type ServerEvent =
   | { type: 'reasoning_token'; delta: string; delegation_id?: string | null }
   | { type: 'assistant_message_complete'; content: string; reasoning?: string; internal?: boolean
       delegation_id?: string | null }
+  | { type: 'tool_call_delta'; index: number; id: string; tool: string; args_delta: string; reset?: boolean; delegation_id?: string | null }
   | { type: 'tool_call_start'; id: string; tool: string; args_raw: string; delegation_id?: string | null }
   | { type: 'tool_call_progress'; id: string; tool: string; text: string; delegation_id?: string | null; session_id?: string
       /** The call has not begun: it waits for writers or a slot (a background delegate). */

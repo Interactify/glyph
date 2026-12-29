@@ -227,6 +227,31 @@ async def test_second_task_carries_history_and_autotitles(db, tmp_path):
     assert any(b.get("type") == "session_renamed" for b in broadcasts)
 
 
+async def test_new_chat_default_title_autotitles_while_custom_title_stays(db, tmp_path):
+    """Frontend creates sessions titled 'New chat' (NewChatDialog.tsx). Auto-titling must rename
+    'New chat' and 'Chat N' just like 'New session' / 'Session N', while leaving user-chosen titles
+    untouched."""
+    await db.create_project("p1", "P")
+    await db.create_session("s_new", "p1", "New chat")
+    await db.create_session("s_num", "p1", "Chat 2")
+    await db.create_session("s_custom", "p1", "My custom title")
+    broadcasts = []
+    engine = Engine(
+        db=db, llm_factory=lambda model=None: ScriptedLLM([AssistantTurn("ok", [])]),
+        registry_factory=lambda store=None, disabled=None: ToolRegistry([ShellTool()]),
+        store_factory=lambda pid: KnowledgeStore(str(tmp_path / "g"), str(tmp_path / "p")),
+        broadcast=broadcasts.append,
+    )
+    await engine._maybe_autotitle("s_new", await db.get_session("s_new"), False, "Byg et Tower Defense spil")
+    await engine._maybe_autotitle("s_num", await db.get_session("s_num"), False, "Fix auth refresh bug")
+    await engine._maybe_autotitle("s_custom", await db.get_session("s_custom"), False, "Ignored message")
+
+    assert (await db.get_session("s_new"))["title"] == "Byg et Tower Defense spil"
+    assert (await db.get_session("s_num"))["title"] == "Fix auth refresh bug"
+    assert (await db.get_session("s_custom"))["title"] == "My custom title"
+    assert [b["session_id"] for b in broadcasts if b.get("type") == "session_renamed"] == ["s_new", "s_num"]
+
+
 async def test_user_message_saved_even_when_compression_fails(db, tmp_path):
     await db.create_project("p1", "P")
     await db.create_session("s1", "p1", "Session 1")

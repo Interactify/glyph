@@ -11,7 +11,9 @@ import { TabMenu } from './TabMenu'
 import { useProjects } from '../store/projects'
 import { useKnowledge } from '../store/knowledge'
 import { useToasts } from '../store/toasts'
-import { EFFORT_LEVELS } from '../lib/effort'
+import { effortLevelsFor } from '../lib/effort'
+import { effortsForModel, useChatModels } from '../lib/sessionModel'
+import { useSettings } from '../store/settings'
 import { lazyPanel } from './LazyPanel'
 
 // A chunk of its own (redesign A3 Task 2), loaded the first time it is opened.
@@ -41,6 +43,14 @@ export function ProjectPanel({ projectId, projectName, tab: tabProp, onTabChange
   onTabChange?: (t: ProjectTab) => void
 }) {
   const project = useProjects((s) => s.projects.find((p) => p.id === projectId))
+  const chatListing = useChatModels((s) => s.listing)
+  const mainModelSetting = useSettings((s) => s.settings.model)
+  const effortOptionsSetting = useSettings((s) => s.settings.effort_options)
+  const listedMainEfforts = effortsForModel(chatListing, mainModelSetting || chatListing?.follow?.ref)
+  const projectEffortOptions = effortLevelsFor(
+    listedMainEfforts.length ? listedMainEfforts : effortOptionsSetting,
+    project?.reasoning_effort,
+  )
   const [ownTab, setOwnTab] = useState<ProjectTab>('parts')
   const tab = tabProp ?? ownTab
   const setTab = (t: ProjectTab) => { setOwnTab(t); onTabChange?.(t) }
@@ -110,7 +120,7 @@ export function ProjectPanel({ projectId, projectName, tab: tabProp, onTabChange
                 onChange={(e) => projectId && useProjects.getState().setReasoningEffort(projectId, e.target.value)}
               >
                 <option value="">(inherit from global)</option>
-                {EFFORT_LEVELS.map((l) => <option key={l} value={l}>{l}</option>)}
+                {projectEffortOptions.map((l) => <option key={l} value={l}>{l}</option>)}
               </Select>
             </Field>
           </Section>

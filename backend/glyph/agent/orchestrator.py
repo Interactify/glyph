@@ -26,7 +26,8 @@ async def run_task(task: str, llm, registry: ToolRegistry, store: KnowledgeStore
                    classify_ending=None,
                    manifest: Manifest | None = None,
                    inbox=None,
-                   context_budget: int | None = None) -> list[dict]:
+                   context_budget: int | None = None,
+                   plan_continue=None) -> list[dict]:
     # The run's prompt: the caller's named contributors (the engine's project role and everything
     # it composed after it), or just `role` as `project_role` for a caller without a manifest —
     # then durable memory and the session brief, each under its own name. A copy, so the caller's
@@ -58,5 +59,6 @@ async def run_task(task: str, llm, registry: ToolRegistry, store: KnowledgeStore
         large_model=large_model, push_when_asking=push_when_asking,
         read_only_intent=read_only_intent, attachments=attachments,
         classify_ending=classify_ending, inbox=inbox, context_budget=context_budget,
+        plan_continue=plan_continue,
     )
     return transcript

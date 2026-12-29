@@ -221,6 +221,9 @@ _status_cache: dict[tuple[str, str], tuple[float, RouterStatus]] = {}
 # (server_id, model_id_lower) -> preferred node name for X-Slipstream-Node cold-start
 _node_hints: dict[tuple[str, str], str] = {}
 
+# (server_id, model_id_lower) -> in-flight background pre-warm task (deduped)
+_prewarm_tasks: dict[tuple[str, str], asyncio.Task] = {}
+
 
 def _cache_key(server) -> tuple[str, str]:
     sid = getattr(server, "id", "") or ""
@@ -279,6 +282,85 @@ def get_node_hint(server_id: str, model_id: str) -> str:
 
 def reset_node_hints() -> None:
     _node_hints.clear()
+
+
+def export_node_hints() -> dict[str, str]:
+    """Serialize live node hints as ``{"<server_id>::<model_lower>": "<node>"}`` for DB persistence."""
+    return {f"{sid}::{mid}": node for (sid, mid), node in sorted(_node_hints.items()) if node}
+
+
+def load_node_hints(raw: Any) -> None:
+    """Restore persisted node hints from a JSON dict produced by ``export_node_hints``."""
+    _node_hints.clear()
+    if not isinstance(raw, dict):
+        return
+    for k, v in raw.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            continue
+        sid, sep, mid = k.partition("::")
+        node = v.strip()
+        if sep and mid.strip() and node:
+            _node_hints[(sid.strip(), mid.strip().lower())] = node
+
+
+def maybe_prewarm_model(server, model_id: str, *, avoid_model: str = "",
+                        transport=None) -> bool:
+    """Kick off a non-blocking background load for a stopped coexisting model on a disjoint node.
+
+    Only runs when:
+    1. ``server`` has a cached reachable Slipstream ``RouterStatus``.
+    2. ``model_id`` is currently ``stopped`` (never touches already-ready or loading models).
+    3. ``avoid_model`` (if given) can coexist with ``model_id`` on disjoint nodes.
+    4. A disjoint 1-node placement exists with sufficient unheld memory (never evicts another model).
+
+    Returns ``True`` if a background pre-warm task was scheduled, ``False`` otherwise. Never raises.
+    """
+    if server is None or not model_id:
+        return False
+    status = peek_router_status(server)
+    if status is None or not status.supported or not status.reachable:
+        return False
+    target = find_model(status, model_id)
+    if target is None or target.state != "stopped":
+        return False
+    if avoid_model and avoid_model.lower() != model_id.lower():
+        if can_coexist(status, avoid_model, model_id) is not True:
+            return False
+    node = suggested_cold_start_node(server, model_id, avoid_model=avoid_model)
+    if not node:
+        return False
+    # Never trigger a cold-load that would evict something already sitting on `node`.
+    rnode = status.nodes.get(node)
+    placement = next((p for p in target.placements if len(p.nodes) == 1 and p.nodes[0] == node), None)
+    need_gb = placement.mem_gb if (placement and placement.mem_gb is not None) else target.mem_gb
+    if rnode is not None and need_gb is not None and rnode.capacity_gb > 0:
+        unheld = max(0.0, rnode.capacity_gb - rnode.held_gb)
+        if unheld + 1.0 < need_gb:
+            return False
+    sid = getattr(server, "id", "") or ""
+    key = (sid, model_id.lower())
+    existing = _prewarm_tasks.get(key)
+    if existing is not None and not existing.done():
+        return False
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+
+    async def _warm() -> None:
+        try:
+            ok, info, _ = await load_router_model(server, model_id, [node], transport=transport)
+            if ok:
+                log.info("Pre-warmed %s on %s/%s", model_id, sid or "primary", node)
+            else:
+                log.debug("Pre-warm %s on %s/%s skipped/failed: %s", model_id, sid or "primary", node, info)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("Pre-warm %s on %s/%s failed: %s", model_id, sid or "primary", node, exc)
+
+    task = loop.create_task(_warm())
+    _prewarm_tasks[key] = task
+    task.add_done_callback(lambda t, k=key: _prewarm_tasks.pop(k, None) if _prewarm_tasks.get(k) is t else None)
+    return True
 
 
 def suggested_cold_start_node(server, model_id: str, *, avoid_model: str = "") -> str:

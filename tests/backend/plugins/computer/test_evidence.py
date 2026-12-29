@@ -20,6 +20,22 @@ from glyph.plugins.computer import evidence
     ("open Calculators", ["Calculator"], False),             # whole words only
     ("open TV", ["TV"], False),                              # names of 3+ characters only
     ("", ["Calculator"], False),
+    # Regression (2026-12-18 td-qwen-glm): system plan-approval prompt ("Start ... no placeholder
+    # shortcuts ... Use ...") falsely matched /System/Applications/Shortcuts.app.
+    (
+        "The plan is approved. Start building from milestone `m1` with high craft and "
+        "visual/UX cohesion (no placeholder shortcuts unless the plan explicitly asks for them). "
+        "Use parallel `delegate` workers where tracks are genuinely independent.",
+        ["Shortcuts", "Notes", "Maps", "Preview", "Safari"],
+        False,
+    ),
+    ("Start building the tower defense game and use maps and preview in the browser",
+     ["Maps", "Preview", "Notes", "Shortcuts"], False),
+    ("open the shortcuts app", ["Shortcuts"], True),
+    ("use Preview-appen til at tjekke PDF", ["Preview"], True),
+    ("open Notes and write a list", ["Notes"], True),
+    ("click the button in Safari", ["Safari"], True),
+    ("open safari", ["Safari"], True),
 ])
 def test_asks_for_computer(text, names, expected):
     assert evidence.asks_for_computer(text, names) is expected

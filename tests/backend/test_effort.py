@@ -78,6 +78,83 @@ def test_normalize_effort_does_not_raise_on_a_dict():
     assert normalize_effort({"reasoning_effort": "high"}) == ""
 
 
+def test_normalize_effort_accepts_extended_and_advertised_levels():
+    assert normalize_effort("xhigh") == "xhigh"
+    assert normalize_effort("max") == "max"
+    assert normalize_effort("minimal", allowed=["off", "minimal", "low", "max"]) == "minimal"
+
+
+def test_llm_client_uses_advertised_reasoning_efforts_and_skips_calibration(monkeypatch):
+    from glyph import model_servers
+    from glyph.agent import effort_calibration
+    from glyph.agent.llm import OllamaClient
+
+    base = "http://slipstream-test:8080/v1"
+    model_servers.remember_reasoning_efforts(base, "DeepSeek-V4.1-Flash-1214", ["off", "low", "medium", "high", "max"])
+    calibrated = []
+    monkeypatch.setattr(effort_calibration, "ensure", lambda client: calibrated.append(client.model))
+    try:
+        c = OllamaClient(base_url=base, model="DeepSeek-V4.1-Flash-1214", api_key="k")
+        c.effort_override = "max"
+        assert c._effort_kwargs() == {"reasoning_effort": "max"}
+        c.effort_override = "off"
+        assert c._effort_kwargs() == {
+            "reasoning_effort": "none",
+            "extra_body": {"chat_template_kwargs": {"enable_thinking": False}},
+        }
+        assert calibrated == []
+    finally:
+        model_servers.remember_reasoning_efforts(base, "DeepSeek-V4.1-Flash-1214", [])
+
+
+def test_snap_to_advertised_maps_missing_levels_cleanly_for_all_slipstream_models():
+    from glyph import model_servers
+    from glyph.agent.effort import snap_to_advertised
+    from glyph.agent.llm import OllamaClient
+
+    # GLM-5.3: off, low, high, max (no medium) → medium snaps to high
+    glm = ["off", "low", "high", "max"]
+    assert snap_to_advertised("off", glm) == "off"
+    assert snap_to_advertised("low", glm) == "low"
+    assert snap_to_advertised("medium", glm) == "high"
+    assert snap_to_advertised("high", glm) == "high"
+    assert snap_to_advertised("max", glm) == "max"
+
+    # Qwen4-35B-A3B: off, low, high, xhigh (no medium) → medium snaps to high
+    qwen4 = ["off", "low", "high", "xhigh"]
+    assert snap_to_advertised("medium", qwen4) == "high"
+    assert snap_to_advertised("max", qwen4) == "xhigh"
+
+    # Qwen3.8: off, low, medium, xhigh (no high) → high snaps to xhigh
+    qwen38 = ["off", "low", "medium", "xhigh"]
+    assert snap_to_advertised("medium", qwen38) == "medium"
+    assert snap_to_advertised("high", qwen38) == "xhigh"
+
+    # Muse-Glimmer: low, medium, high, xhigh (no off!) → off snaps to lowest (low)
+    muse = ["low", "medium", "high", "xhigh"]
+    assert snap_to_advertised("off", muse) == "low"
+    assert snap_to_advertised("medium", muse) == "medium"
+
+    # End-to-end via OllamaClient._effort_kwargs()
+    base = "http://slipstream-snap:8080/v1"
+    model_servers.remember_reasoning_efforts(base, "GLM-5.3-Flash-2.5bpw", glm)
+    model_servers.remember_reasoning_efforts(base, "Muse-Glimmer-1.5-30B", muse)
+    try:
+        c_glm = OllamaClient(base_url=base, model="GLM-5.3-Flash-2.5bpw", api_key="k")
+        c_glm.effort_override = "medium"
+        assert c_glm.effective_effort() == "high"
+        assert c_glm._effort_kwargs() == {"reasoning_effort": "high"}
+
+        c_muse = OllamaClient(base_url=base, model="Muse-Glimmer-1.5-30B", api_key="k")
+        c_muse.effort_override = "off"
+        assert c_muse.effective_effort() == "low"
+        # Does NOT send unsupported reasoning_effort="none" or enable_thinking=False
+        assert c_muse._effort_kwargs() == {"reasoning_effort": "low"}
+    finally:
+        model_servers.remember_reasoning_efforts(base, "GLM-5.3-Flash-2.5bpw", [])
+        model_servers.remember_reasoning_efforts(base, "Muse-Glimmer-1.5-30B", [])
+
+
 # ---- calibrate: measured thinking per wire value -> which wire value each level sends ----------
 # Input: reasoning chars per sample, keyed by the wire value sent ("" = field left out, "off" =
 # Glyph's off). Values that think about the same are one group; groups are ordered by how much.
