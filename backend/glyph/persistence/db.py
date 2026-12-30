@@ -655,7 +655,8 @@ class Database:
         where = "" if include_hidden else "WHERE COALESCE(p.hidden, 0) = 0 "
         cur = await self.conn.execute(
             "SELECT p.*, "
-            "(SELECT COUNT(*) FROM sessions s WHERE s.project_id = p.id) AS session_count "
+            "(SELECT COUNT(*) FROM sessions s WHERE s.project_id = p.id) AS session_count, "
+            "(SELECT COUNT(*) FROM project_part pp WHERE pp.project_id = p.id) AS part_count "
             f"FROM projects p {where}ORDER BY p.created_at, p.rowid"
         )
         return [dict(r) for r in await cur.fetchall()]

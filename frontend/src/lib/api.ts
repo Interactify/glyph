@@ -27,7 +27,7 @@ const json = (method: string, body: unknown) => ({
 
 export type FsDirEntry = { name: string; path: string }
 export type FsDirsResponse = { path: string; parent: string | null; home: string; dirs: FsDirEntry[] }
-export type Project = { id: string; name: string; role: string; root_dir?: string; preview_url?: string; goal?: string; session_count?: number; reasoning_effort?: string; desk_worker_model?: string; desk_tester_model?: string; desk_start_containers?: number | boolean }
+export type Project = { id: string; name: string; role: string; root_dir?: string; preview_url?: string; goal?: string; session_count?: number; part_count?: number; reasoning_effort?: string; desk_worker_model?: string; desk_tester_model?: string; desk_start_containers?: number | boolean }
 /** The id of the hidden project that holds chats started outside any project. */
 export const NO_PROJECT_ID = 'no-project'
 export type Session = {

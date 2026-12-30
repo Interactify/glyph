@@ -32,6 +32,11 @@ type SessionsState = {
 /** The project the latest `load` was asked for: an older load that lands after it is dropped. */
 let latestLoad: string | null = null
 
+/** Invalidate an in-flight project session read when its project is deleted. */
+export function invalidateSessionLoad(projectId: string) {
+  if (latestLoad === projectId) latestLoad = null
+}
+
 export const useSessions = create<SessionsState>((set, get) => ({
   sessions: [],
   selectedId: null,

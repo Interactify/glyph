@@ -4,6 +4,9 @@ import { OverviewPanel } from './OverviewPanel'
 import { useOverview } from '../store/overview'
 import { useProjects } from '../store/projects'
 import { useConfirm } from '../store/confirm'
+import { useToasts } from '../store/toasts'
+
+const realProjectsDelete = useProjects.getState().delete
 
 vi.mock('../lib/api', () => ({ NO_PROJECT_ID: 'no-project', api: {
   getOverview: vi.fn(async () => ({ projects: useOverview.getState().projects, paused: false })),
@@ -12,7 +15,11 @@ vi.mock('../lib/api', () => ({ NO_PROJECT_ID: 'no-project', api: {
     seen: 0, issues: [], skipped: [] }] })),
 } }))
 
-beforeEach(() => useOverview.setState({ paused: false, projects: [] }))
+beforeEach(() => {
+  useOverview.setState({ paused: false, projects: [] })
+  useToasts.setState({ toasts: [] })
+  useProjects.setState({ delete: realProjectsDelete } as never)
+})
 
 describe('the overview says who needs you, in every project (C4 final fix I4)', () => {
   it('lists each waiting session with ◆ and its count, and opens it', () => {
@@ -101,5 +108,51 @@ describe('the overview leads to the issue desk', () => {
     render(<OverviewPanel onOpenProject={onOpenProject} />)
     fireEvent.click(await screen.findByRole('button', { name: /open the issue desk/i }))
     expect(onOpenProject).toHaveBeenCalledWith('p1', 'desk')
+  })
+})
+
+describe('overview project maintenance', () => {
+  it('shows compact folder/count metadata and a visible keyboard Manage project action', () => {
+    const onOpenProject = vi.fn()
+    useOverview.setState({ paused: false, projects: [
+      { id: 'p1', name: 'Alpha', running: [], queued: 1, root_dir: '/work/alpha', session_count: 2, part_count: 3 },
+      { id: 'no-project', name: 'No project', running: [], queued: 0 },
+    ] })
+    render(<OverviewPanel onOpenProject={onOpenProject} />)
+
+    const card = screen.getByText('/work/alpha').closest('section') as HTMLElement
+    expect(card).toHaveTextContent('Folder')
+    expect(card).toHaveTextContent('Sessions')
+    expect(card).toHaveTextContent('2')
+    expect(card).toHaveTextContent('Parts')
+    expect(card).toHaveTextContent('3')
+    expect(card.querySelector('[data-project-metadata]')).toHaveClass('flex-wrap')
+    const manage = within(card).getByRole('button', { name: 'Manage project' })
+    expect(manage).toHaveAttribute('type', 'button')
+    expect(manage).not.toHaveClass('opacity-0')
+    fireEvent.click(manage)
+    expect(onOpenProject).toHaveBeenCalledWith('p1')
+
+    const noProject = screen.getByText('No project').closest('section') as HTMLElement
+    expect(within(noProject).queryByRole('button', { name: 'Manage project' })).toBeNull()
+    expect(within(noProject).queryByRole('button', { name: 'Project actions' })).toBeNull()
+    expect(noProject.querySelector('[data-project-metadata]')).toBeNull()
+  })
+
+  it('shows the server refusal in the existing error toast without deleting locally', async () => {
+    const deleteMock = vi.fn().mockRejectedValue(new Error('shift starting'))
+    useProjects.setState({ projects: [{ id: 'p1', name: 'Alpha', role: '' }], selectedId: 'p1', delete: deleteMock } as never)
+    useConfirm.setState({ open: false, opts: null, resolve: null, checked: false } as never)
+    useOverview.setState({ paused: false, projects: [{ id: 'p1', name: 'Alpha', running: [], queued: 0 }] })
+    render(<OverviewPanel onOpenProject={vi.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Project actions' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /Delete project/ }))
+    await waitFor(() => expect(useConfirm.getState().open).toBe(true))
+    await act(async () => { useConfirm.getState().respond(true) })
+
+    await waitFor(() => expect(useToasts.getState().toasts).toContainEqual(expect.objectContaining({ text: 'shift starting', type: 'error' })))
+    expect(useProjects.getState().projects.map((p) => p.id)).toEqual(['p1'])
+    expect(useOverview.getState().projects.map((p) => p.id)).toEqual(['p1'])
   })
 })

@@ -1492,6 +1492,17 @@ def _refuse_hidden_project(project_id: str) -> JSONResponse | None:
 async def delete_project(project_id: str):
     if (refused := _refuse_hidden_project(project_id)) is not None:
         return refused
+    proj = await app.state.db.get_project(project_id)
+    if proj is None:
+        return JSONResponse({"ok": False, "error": "no such project"}, status_code=404)
+
+    # Project ids are generated as single path components. Do not let an id from the URL turn
+    # `os.path.join` into an absolute path or a `..` path outside Glyph's projects directory.
+    if (not project_id or project_id in (".", "..") or os.path.isabs(project_id)
+            or "/" in project_id or "\\" in project_id):
+        return JSONResponse({"ok": False, "error": "unsafe project data directory"}, status_code=400)
+    pdir = os.path.abspath(project_dir(project_id))
+
     # A live autopilot shift would outlive the delete and re-create what we are about to remove —
     # its next run calls `ensure_provisioned`, which would re-open the Fennara subprocess for a
     # project that no longer exists. `reset_project` already refuses rather than guess when a start
@@ -1514,14 +1525,36 @@ async def delete_project(project_id: str):
             pass          # the shift's cancellation, not this request's — see below
         except Exception:
             pass
+
+    # A project's root/part/session directory is the user's checkout, not Glyph's knowledge store.
+    # Check after cancelling autopilot so a live writer cannot change the roots during this audit.
+    # Refuse the delete rather than recursively removing a checkout if one was accidentally pointed
+    # at (or nested inside) Glyph's project directory.
+    sessions = await app.state.db.list_sessions(project_id)
+    parts = await app.state.db.list_parts(project_id)
+    source_roots = [proj.get("root_dir"), *(p.get("root_dir") for p in parts),
+                    *(s.get("working_dir") for s in sessions)]
+    real_pdir = os.path.realpath(pdir)
+    for root in source_roots:
+        if not root:
+            continue
+        real_root = os.path.realpath(root)
+        try:
+            overlaps = os.path.commonpath([real_pdir, real_root]) == real_pdir
+        except ValueError:
+            overlaps = False
+        if overlaps:
+            return JSONResponse({"ok": False, "error": "project data directory contains a source checkout"},
+                                status_code=409)
+
     # Read the session ids while the rows still exist: after the delete there is no way left to
     # find which sessions' sudo/ssh passwords this project was holding in RAM.
-    for session in await app.state.db.list_sessions(project_id):
+    for session in sessions:
         app.state.engine.forget_sudo(session["id"])
     await app.state.db.delete_project(project_id)
     # After the rows are gone, so nothing can re-derive the config between the two steps.
     await _godot_prov._release_provisioned(project_id)
-    shutil.rmtree(project_dir(project_id), ignore_errors=True)  # on-disk knowledge/docs
+    shutil.rmtree(pdir, ignore_errors=True)  # on-disk knowledge/docs
     return {"ok": True}
 
 
@@ -11057,7 +11090,10 @@ async def overview():
         projects.append({"id": pid, "name": p["name"],
                          "running": running_by_pid.get(pid, []),
                          "queued": queued_by_pid.get(pid, 0),
-                         "needs_you": needs_by_pid.get(pid, [])})
+                         "needs_you": needs_by_pid.get(pid, []),
+                         "root_dir": str(p.get("root_dir") or ""),
+                         "session_count": int(p.get("session_count") or 0),
+                         "part_count": int(p.get("part_count") or 0)})
     return {"projects": projects, "paused": snap["paused"]}
 
 

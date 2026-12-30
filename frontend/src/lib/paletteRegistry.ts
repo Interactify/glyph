@@ -9,6 +9,7 @@ import { composerToggleActions, type ToggleState } from '../store/composer'
 import type { ChatModels } from './api'
 import { modelPaletteActions } from './sessionModel'
 import { sourceControlActions } from '../components/SourceControlBar'
+import { useToasts } from '../store/toasts'
 
 // ⌘K's action registry (redesign A2 Task 4): everything the palette can DO, as opposed to the places
 // it goes (COMMANDS). Every control this plan took off a screen is registered here, so it stays
@@ -71,7 +72,8 @@ export function paletteRegistry(input: RegistryInput): PaletteAction[] {
     // The hidden No-project project is Glyph's own; it is never the person's to delete.
     if (projectId !== NO_PROJECT_ID) {
       out.push({ id: 'project-delete', label: 'Delete project…', group: 'Project', icon: 'delete',
-        keywords: ['remove', 'project'], run: () => { void askDeleteProject(projectId) } })
+        keywords: ['remove', 'project'], run: () => { void askDeleteProject(projectId).catch((e) =>
+          useToasts.getState().push(e instanceof Error ? e.message : 'Could not delete the project', 'error')) } })
     }
   }
 

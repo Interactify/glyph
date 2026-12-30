@@ -251,6 +251,12 @@ class _StubDb:
     def __init__(self, sessions=()):
         self._sessions = list(sessions)
 
+    async def get_project(self, project_id):
+        return {"id": project_id, "root_dir": ""} if project_id == "p1" else None
+
+    async def list_parts(self, project_id):
+        return []
+
     async def list_sessions(self, project_id):
         return [s for s in self._sessions if s["project_id"] == project_id]
 
