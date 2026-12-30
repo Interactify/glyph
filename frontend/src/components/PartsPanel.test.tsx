@@ -323,14 +323,40 @@ describe('PartsPanel — folder discovery', () => {
     expect(screen.getAllByText('Name conflict').length).toBeGreaterThan(0)
     expect(screen.getByText('Nested')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Add selected' })).toBeInTheDocument()
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    // Nested repositories stay unchecked by default so submodules/nested clones are opt-in.
+    expect(screen.getByRole('checkbox', { name: 'Include nested' })).not.toBeChecked()
+    expect(screen.getByText('0 selected')).toBeInTheDocument()
 
     // A scan-time name conflict can be resolved by editing the suggestion, then explicitly selecting it.
     fireEvent.change(screen.getByLabelText('Name for api'), { target: { value: 'api-v2' } })
     expect(screen.getByRole('checkbox', { name: 'Include api' })).toBeEnabled()
     expect(screen.queryByText('Name conflict')).toBeNull()
     fireEvent.click(screen.getByRole('checkbox', { name: 'Include api' }))
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+  })
+
+  it('leaves 3rd-party repos unchecked by default and supports Select all / Select none', async () => {
+    ;(api.getParts as any).mockResolvedValue({ parts: [] })
+    ;(api.scanParts as any).mockResolvedValue({
+      ok: true, root_dir: '/srv', errors: [],
+      repositories: [
+        scanned({ path: '/srv/app', relative_path: 'app', name: 'app', remote_slug: 'Interactify/app', ownership: 'owned', recommended: true }),
+        scanned({ path: '/srv/lib', relative_path: 'lib', name: 'lib', remote_slug: 'other-org/lib', ownership: 'external', recommended: false }),
+      ],
+    })
+    render(<PartsPanel projectId="p1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan project folders' }))
+    await screen.findByText('Interactify/app')
+    expect(screen.getByText('other-org/lib')).toBeInTheDocument()
+    expect(screen.getByText('3rd-party')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Include app' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Include lib' })).not.toBeChecked()
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }))
     expect(screen.getByText('2 selected')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Select none' }))
+    expect(screen.getByText('0 selected')).toBeInTheDocument()
   })
 
   it('reports an individual failed add and continues the other selected adds', async () => {

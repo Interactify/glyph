@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import configparser
 import os
+import re
 import stat
 from collections import deque
 
@@ -20,7 +22,13 @@ SKIP_DIRECTORIES = {
     "__pycache__", "site-packages", "build", "dist", "target", "out",
     ".tox", ".nox", ".pytest_cache", ".mypy_cache", ".ruff_cache",
     ".jj", ".next", ".nuxt", ".turbo", "coverage",
+    "third_party", "third-party", "submodules", "external", "Pods",
 }
+
+_REMOTE_RE = re.compile(
+    r"^(?:https?://[^/]+/|ssh://(?:[^@]+@)?[^/]+/|git://[^/]+/|[^@:\s]+@[^:\s]+:)"
+    r"([^/\s]+)/([^/\s]+?)(?:\.git)?/?$"
+)
 
 
 def _failure(root_dir: str, message: str) -> dict:
@@ -49,6 +57,60 @@ def _is_git_checkout(path: str) -> tuple[bool, str]:
     return stat.S_ISDIR(mode) or stat.S_ISREG(mode), ""
 
 
+def _read_origin_url(repo_path: str) -> str:
+    """Read `remote.origin.url` directly from `.git/config` without spawning git or touching the network."""
+    git_path = os.path.join(repo_path, ".git")
+    gitdir = git_path
+    try:
+        st = os.lstat(git_path)
+    except OSError:
+        return ""
+    if stat.S_ISREG(st.st_mode):
+        try:
+            with open(git_path, encoding="utf-8", errors="replace") as fh:
+                first = fh.readline().strip()
+        except OSError:
+            return ""
+        if not first.lower().startswith("gitdir:"):
+            return ""
+        raw_dir = first.split(":", 1)[1].strip()
+        gitdir = raw_dir if os.path.isabs(raw_dir) else os.path.normpath(os.path.join(repo_path, raw_dir))
+    elif not stat.S_ISDIR(st.st_mode):
+        return ""
+
+    candidates = [os.path.join(gitdir, "config")]
+    commondir_file = os.path.join(gitdir, "commondir")
+    if os.path.isfile(commondir_file):
+        try:
+            common = open(commondir_file, encoding="utf-8", errors="replace").read().strip()
+            if common:
+                common_path = common if os.path.isabs(common) else os.path.normpath(os.path.join(gitdir, common))
+                candidates.append(os.path.join(common_path, "config"))
+        except OSError:
+            pass
+
+    for cfg_path in candidates:
+        if not os.path.isfile(cfg_path):
+            continue
+        parser = configparser.ConfigParser(interpolation=None, strict=False)
+        try:
+            parser.read(cfg_path, encoding="utf-8")
+        except (OSError, configparser.Error):
+            continue
+        if parser.has_section('remote "origin"') and parser.has_option('remote "origin"', "url"):
+            return parser.get('remote "origin"', "url").strip()
+    return ""
+
+
+def _parse_remote(url: str) -> tuple[str, str]:
+    """Return `(owner, 'owner/repo')` from a git remote URL, or `('', '')`."""
+    m = _REMOTE_RE.match((url or "").strip())
+    if not m:
+        return "", ""
+    owner, repo = m.group(1), m.group(2)
+    return owner, f"{owner}/{repo}"
+
+
 def _suggest_name(folder_name: str, used: set[str]) -> str:
     base = folder_name.strip() or "root"
     name = base
@@ -60,7 +122,7 @@ def _suggest_name(folder_name: str, used: set[str]) -> str:
     return name
 
 
-def scan_repositories(raw_root: str, parts: list[dict]) -> dict:
+def scan_repositories(raw_root: str, parts: list[dict], *, known_owners: set[str] | list[str] | None = None) -> dict:
     """Return repository suggestions without writing to the checkout or changing project state."""
     if not raw_root or not raw_root.strip():
         return _failure("", "project has no root directory")
@@ -88,6 +150,13 @@ def scan_repositories(raw_root: str, parts: list[dict]) -> dict:
     existing_paths = {
         _path_key(part["root_dir"]) for part in parts if part.get("root_dir")
     }
+    owners = {o.strip().lower() for o in (known_owners or ()) if o and o.strip()}
+    for part in parts:
+        slug = str(part.get("repo_slug") or "").strip()
+        if "__" in slug:
+            owners.add(slug.split("__", 1)[0].lower())
+        elif "/" in slug:
+            owners.add(slug.split("/", 1)[0].lower())
     used_names: set[str] = set()
     discovered_repo_paths: set[str] = set()
     queue = deque([(root, 0)])
@@ -132,6 +201,18 @@ def scan_repositories(raw_root: str, parts: list[dict]) -> dict:
                 and str(part.get("name") or "").strip().lower() == lower_name
                 for part in parts
             )
+            remote_owner, remote_slug = _parse_remote(_read_origin_url(current))
+            if relative_path == "." and remote_owner:
+                owners.add(remote_owner.lower())
+            if not remote_owner:
+                ownership = "local"
+            elif owners and remote_owner.lower() in owners:
+                ownership = "owned"
+            elif owners:
+                ownership = "external"
+            else:
+                ownership = "unknown"
+            recommended = not already_part and not name_conflict and not nested and ownership != "external"
             repositories.append({
                 "path": current,
                 "relative_path": relative_path,
@@ -139,6 +220,10 @@ def scan_repositories(raw_root: str, parts: list[dict]) -> dict:
                 "already_part": already_part,
                 "name_conflict": name_conflict,
                 "nested": nested,
+                "remote_owner": remote_owner,
+                "remote_slug": remote_slug,
+                "ownership": ownership,
+                "recommended": recommended,
             })
             discovered_repo_paths.add(key)
 
@@ -157,7 +242,8 @@ def scan_repositories(raw_root: str, parts: list[dict]) -> dict:
                 # a link can never redirect discovery outside the configured root.
                 if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
                     continue
-                if entry.name in SKIP_DIRECTORIES:
+                # Hidden folders (.claude/worktrees, .glyph, .cache, …) are local tooling/state, not parts.
+                if entry.name.startswith(".") or entry.name in SKIP_DIRECTORIES:
                     continue
                 if len(queue) >= MAX_DIRECTORIES:
                     directory_limit_reached = True

@@ -1781,6 +1781,7 @@ async def list_parts(project_id: str):
 @app.post("/api/projects/{project_id}/parts/scan")
 async def scan_part_repositories(project_id: str):
     """Suggest repositories below the project's existing root; never adopt or modify them."""
+    from glyph.github.manager import parse_repo_url
     from glyph.parts_scan import scan_repositories
 
     project = await app.state.db.get_project(project_id)
@@ -1788,8 +1789,20 @@ async def scan_part_repositories(project_id: str):
         return {"ok": False, "root_dir": "", "repositories": [], "errors": [],
                 "error": "no such project"}
     parts = await app.state.db.list_parts(project_id)
+    known_owners: set[str] = set()
+    for owner_key, record in (LLM_SETTINGS.get("github_apps") or {}).items():
+        if owner_key:
+            known_owners.add(str(owner_key).strip().lower())
+        if isinstance(record, dict) and record.get("owner"):
+            known_owners.add(str(record["owner"]).strip().lower())
+    for repo in await app.state.db.list_github_repos():
+        owner = parse_repo_url(repo.get("url") or "")[0]
+        if owner:
+            known_owners.add(owner.lower())
+        elif "__" in str(repo.get("slug") or ""):
+            known_owners.add(str(repo["slug"]).split("__", 1)[0].lower())
     return await asyncio.to_thread(
-        scan_repositories, project.get("root_dir") or "", parts)
+        scan_repositories, project.get("root_dir") or "", parts, known_owners=known_owners)
 
 
 @app.post("/api/projects/{project_id}/parts")

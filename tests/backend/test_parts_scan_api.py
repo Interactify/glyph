@@ -5,13 +5,15 @@ from fastapi.testclient import TestClient
 from glyph.server import app
 
 
-def _repo(path: Path, *, git_file: bool = False) -> Path:
+def _repo(path: Path, *, git_file: bool = False, origin: str = "") -> Path:
     path.mkdir(parents=True, exist_ok=True)
     if git_file:
         (path / ".git").write_text("gitdir: /some/other/worktree\n")
     else:
         (path / ".git").mkdir()
         (path / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+        if origin:
+            (path / ".git" / "config").write_text(f'[remote "origin"]\n\turl = {origin}\n')
     return path
 
 
@@ -46,6 +48,10 @@ def test_scan_recognizes_root_repository_without_adding_a_part(tmp_path):
             "already_part": False,
             "name_conflict": False,
             "nested": False,
+            "remote_owner": "",
+            "remote_slug": "",
+            "ownership": "local",
+            "recommended": True,
         }]
         assert client.get(f"/api/projects/{project_id}/parts").json() == {"parts": []}
 
@@ -214,3 +220,26 @@ def test_scan_directory_limit_reports_incomplete_scan(tmp_path, monkeypatch):
     assert result["repositories"] == []
     assert len(result["errors"]) == 1
     assert "directory limit" in result["errors"][0]["message"]
+
+
+def test_scan_skips_hidden_and_third_party_dirs_and_classifies_remote_ownership(tmp_path):
+    from glyph.parts_scan import scan_repositories
+
+    root = tmp_path / "workspace"
+    _repo(root / "my-api", origin="git@github.com:Interactify/my-api.git")
+    _repo(root / "borrowed-lib", origin="https://github.com/other-org/borrowed-lib.git")
+    _repo(root / "local-only")
+    _repo(root / ".claude" / "worktrees" / "scratch", git_file=True)
+    _repo(root / "third_party" / "vendored", origin="https://github.com/other-org/vendored.git")
+
+    result = scan_repositories(str(root), [], known_owners={"interactify"})
+    by_path = {repo["relative_path"]: repo for repo in result["repositories"]}
+    assert set(by_path) == {"my-api", "borrowed-lib", "local-only"}
+    assert by_path["my-api"]["remote_slug"] == "Interactify/my-api"
+    assert by_path["my-api"]["ownership"] == "owned"
+    assert by_path["my-api"]["recommended"] is True
+    assert by_path["borrowed-lib"]["remote_slug"] == "other-org/borrowed-lib"
+    assert by_path["borrowed-lib"]["ownership"] == "external"
+    assert by_path["borrowed-lib"]["recommended"] is False
+    assert by_path["local-only"]["ownership"] == "local"
+    assert by_path["local-only"]["recommended"] is True

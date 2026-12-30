@@ -367,6 +367,10 @@ export type ScannedRepository = {
   already_part: boolean
   name_conflict: boolean
   nested: boolean
+  remote_owner?: string
+  remote_slug?: string
+  ownership?: 'owned' | 'external' | 'local' | 'unknown'
+  recommended?: boolean
 }
 export type PartScanResult = {
   ok: boolean

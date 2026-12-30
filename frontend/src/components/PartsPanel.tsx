@@ -134,7 +134,10 @@ export function PartsPanel({ projectId, onOpenSession, onOpenDesk }: {
         errors: result.errors ?? [],
       })
       setSelectedPaths(repositories
-        .filter((repo) => !duplicateReason(repo, repo.name, repositories, parts))
+        .filter((repo) => !duplicateReason(repo, repo.name, repositories, parts)
+          && !repo.nested
+          && repo.ownership !== 'external'
+          && repo.recommended !== false)
         .map((repo) => repo.path))
     } catch (error) {
       if (request !== scanRequest.current) return
@@ -222,8 +225,9 @@ export function PartsPanel({ projectId, onOpenSession, onOpenDesk }: {
   }
 
   const scannedRepositories = scanResult?.repositories ?? []
-  const eligibleSelected = scannedRepositories.filter((repo) => selectedPaths.includes(repo.path)
-    && !duplicateReason(repo, repo.name, scannedRepositories, parts))
+  const eligibleRepositories = scannedRepositories.filter((repo) =>
+    !duplicateReason(repo, repo.name, scannedRepositories, parts))
+  const eligibleSelected = eligibleRepositories.filter((repo) => selectedPaths.includes(repo.path))
   const linkRows: { name: string; label: string; slug?: string; className: string }[] = linkResult ? [
     ...Object.entries(linkResult.linked).map(([name, slug]) => ({
       name, slug, label: 'Linked', className: 'text-[var(--success)]',
@@ -323,9 +327,15 @@ export function PartsPanel({ projectId, onOpenSession, onOpenDesk }: {
                       <div className="flex flex-wrap gap-1">
                         {isAlreadyPart && <span className="eyebrow">Already part</span>}
                         {duplicate === 'Name conflict' && <span className="eyebrow text-[var(--warn)]">Name conflict</span>}
+                        {repo.ownership === 'external' && <span className="eyebrow text-[var(--warn)]">3rd-party</span>}
                         {repo.nested && <span className="eyebrow">Nested</span>}
                       </div>
                     </div>
+                    {repo.remote_slug && (
+                      <div className="mt-1 break-all font-mono text-[11px] text-[var(--faint)]">
+                        {repo.remote_slug}
+                      </div>
+                    )}
                     {duplicate === 'Name required' && (
                       <div className="mt-1 text-[11px] text-[var(--warn)]">{duplicate}</div>
                     )}
@@ -341,9 +351,29 @@ export function PartsPanel({ projectId, onOpenSession, onOpenDesk }: {
           )}
           {scannedRepositories.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-soft)] pt-2">
-              <span className="text-[11px] text-[var(--faint)]">
-                {eligibleSelected.length} selected
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] text-[var(--faint)]">
+                  {eligibleSelected.length} selected
+                </span>
+                {eligibleRepositories.length > 0 && (
+                  <>
+                    <Button
+                      variant="ghost"
+                      disabled={addingParts || eligibleSelected.length === eligibleRepositories.length}
+                      onClick={() => setSelectedPaths(eligibleRepositories.map((repo) => repo.path))}
+                    >
+                      Select all
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      disabled={addingParts || eligibleSelected.length === 0}
+                      onClick={() => setSelectedPaths([])}
+                    >
+                      Select none
+                    </Button>
+                  </>
+                )}
+              </div>
               <Button
                 disabled={addingParts || eligibleSelected.length === 0}
                 onClick={addSelected}
