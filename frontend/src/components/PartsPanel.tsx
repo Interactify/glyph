@@ -58,15 +58,22 @@ export function PartsPanel({ projectId, onOpenSession, onOpenDesk }: {
   const [addingParts, setAddingParts] = useState(false)
   const [addErrors, setAddErrors] = useState<Record<string, string>>({})
   const scanRequest = useRef(0)
+  const linkRequest = useRef(0)
 
   useEffect(() => {
     // A response from the previous project must not populate this project's Parts panel.
     scanRequest.current += 1
+    linkRequest.current += 1
     setScanning(false)
     if (projectId) void useParts.getState().load(projectId)
     setScanResult(null)
     setSelectedPaths([])
     setAddErrors({})
+    setLinkResult(null)
+    setAdding(false)
+    setName('')
+    setDir('')
+    setPickerOpen(false)
   }, [projectId])
 
   async function save() {
@@ -81,7 +88,9 @@ export function PartsPanel({ projectId, onOpenSession, onOpenDesk }: {
   // failure — a part must never quietly vanish from the report just because it didn't link.
   async function linkRepos() {
     if (!projectId) return
+    const request = ++linkRequest.current
     const res = await api.linkRepos(projectId)
+    if (request !== linkRequest.current) return
     setLinkResult(res)
     if (!res.ok) { useToasts.getState().push(res.error || 'Could not link repositories', 'error'); return }
     if (Object.keys(res.linked).length > 0) await useParts.getState().load(projectId)
@@ -289,6 +298,7 @@ export function PartsPanel({ projectId, onOpenSession, onOpenDesk }: {
             <ul aria-label="Discovered repositories" className="space-y-2">
               {scannedRepositories.map((repo) => {
                 const duplicate = duplicateReason(repo, repo.name, scannedRepositories, parts)
+                const isAlreadyPart = repo.already_part || duplicate === 'Already part'
                 const checked = selectedPaths.includes(repo.path) && !duplicate
                 return (
                   <li key={repo.path} className="rounded-md border border-[var(--border-soft)] p-2">
@@ -307,11 +317,11 @@ export function PartsPanel({ projectId, onOpenSession, onOpenDesk }: {
                         aria-label={`Name for ${repo.relative_path}`}
                         className="min-w-36 flex-1 sm:max-w-56"
                         value={repo.name}
-                        disabled={addingParts}
+                        disabled={addingParts || isAlreadyPart}
                         onChange={(event) => changeScannedName(repo, event.target.value)}
                       />
                       <div className="flex flex-wrap gap-1">
-                        {(repo.already_part || duplicate === 'Already part') && <span className="eyebrow">Already part</span>}
+                        {isAlreadyPart && <span className="eyebrow">Already part</span>}
                         {duplicate === 'Name conflict' && <span className="eyebrow text-[var(--warn)]">Name conflict</span>}
                         {repo.nested && <span className="eyebrow">Nested</span>}
                       </div>

@@ -205,6 +205,32 @@ describe('PartsPanel', () => {
     expect(api.linkRepos).not.toHaveBeenCalled()
     expect(api.setDesk).not.toHaveBeenCalled()
   })
+
+  it('clears linking results, stale link responses, and the add form when switching projects', async () => {
+    let resolveLink!: (value: unknown) => void
+    ;(api.getParts as any).mockResolvedValue({ parts: [] })
+    ;(api.linkRepos as any).mockResolvedValueOnce({
+      ok: true, linked: { api: 'acme__api' }, already: [], no_remote: [], missing: [],
+    })
+    const { rerender } = render(<PartsPanel projectId="p1" />)
+    await openAddForm()
+    fireEvent.change(screen.getByPlaceholderText(/name/i), { target: { value: 'draft' } })
+    fireEvent.click(screen.getByRole('button', { name: /link repositories/i }))
+    expect(await screen.findByLabelText('Per-part linking status')).toBeInTheDocument()
+
+    rerender(<PartsPanel projectId="p2" />)
+    expect(screen.queryByLabelText('Per-part linking status')).toBeNull()
+    expect(screen.queryByPlaceholderText(/name/i)).toBeNull()
+
+    ;(api.linkRepos as any).mockImplementationOnce(() => new Promise((resolve) => { resolveLink = resolve }))
+    fireEvent.click(screen.getByRole('button', { name: /link repositories/i }))
+    rerender(<PartsPanel projectId="p3" />)
+    await act(async () => {
+      resolveLink({ ok: true, linked: { old: 'acme__old' }, already: [], no_remote: [], missing: [] })
+      await Promise.resolve()
+    })
+    expect(screen.queryByLabelText('Per-part linking status')).toBeNull()
+  })
 })
 
 // 30/11: Parts is only the parts — the issue desk moved to its own tab.
@@ -289,7 +315,9 @@ describe('PartsPanel — folder discovery', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Scan project folders' }))
     await screen.findByText('services/backend')
     expect(screen.getByRole('checkbox', { name: 'Include services/backend' })).toBeDisabled()
+    expect(screen.getByLabelText('Name for services/backend')).toBeDisabled()
     expect(screen.getByRole('checkbox', { name: 'Include api' })).toBeDisabled()
+    expect(screen.getByLabelText('Name for api')).toBeEnabled()
     expect(screen.getByRole('checkbox', { name: 'Include nested' })).toBeEnabled()
     expect(screen.getByText('Already part')).toBeInTheDocument()
     expect(screen.getAllByText('Name conflict').length).toBeGreaterThan(0)

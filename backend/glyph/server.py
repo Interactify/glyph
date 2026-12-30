@@ -1802,7 +1802,7 @@ async def add_part(project_id: str, body: PartCreate):
     # integration scan builds its roots dict that way) — a repository would silently vanish with
     # nothing reported. Reject it here, where part identity is owned, rather than downstream.
     existing = await app.state.db.list_parts(project_id)
-    if any(p["name"] == name for p in existing):
+    if any(str(p["name"]).strip().lower() == name.lower() for p in existing):
         return {"ok": False, "error": f"a part named {name!r} already exists in this project"}
     pid = await app.state.db.create_part(project_id, name, root,
                                          kind=body.kind, repo_slug=body.repo_slug)
@@ -1823,7 +1823,7 @@ async def patch_part(project_id: str, part_id: str, body: PartPatch):
     if "name" in fields:
         name = fields["name"].strip()
         existing = await app.state.db.list_parts(project_id)
-        if any(p["name"] == name and p["id"] != part_id for p in existing):
+        if any(str(p["name"]).strip().lower() == name.lower() and p["id"] != part_id for p in existing):
             return {"ok": False, "error": f"a part named {name!r} already exists in this project"}
         fields["name"] = name
     make_default = fields.pop("is_default", False)

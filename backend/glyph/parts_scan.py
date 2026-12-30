@@ -53,10 +53,10 @@ def _suggest_name(folder_name: str, used: set[str]) -> str:
     base = folder_name.strip() or "root"
     name = base
     suffix = 2
-    while name in used:
+    while name.lower() in used:
         name = f"{base}-{suffix}"
         suffix += 1
-    used.add(name)
+    used.add(name.lower())
     return name
 
 
@@ -125,10 +125,11 @@ def scan_repositories(raw_root: str, parts: list[dict]) -> dict:
 
             path_key = key
             already_part = path_key in existing_paths
+            lower_name = name.lower()
             name_conflict = any(
                 bool(part.get("root_dir"))
                 and _path_key(part["root_dir"]) != path_key
-                and part.get("name") == name
+                and str(part.get("name") or "").strip().lower() == lower_name
                 for part in parts
             )
             repositories.append({

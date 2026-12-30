@@ -180,6 +180,10 @@ async def test_add_part_rejects_a_duplicate_name(srv):
     res = await server.add_part("p1", server.PartCreate(name="backend", root_dir=str(other)))
     assert res["ok"] is False
     assert "backend" in res["error"]
+    # case-only variants collide too, matching the frontend PartsPanel check
+    res_case = await server.add_part("p1", server.PartCreate(name="Backend", root_dir=str(other)))
+    assert res_case["ok"] is False
+    assert "Backend" in res_case["error"]
     # the second directory never got a part — nothing silently replaced or merged
     listed = (await server.list_parts("p1"))["parts"]
     assert len(listed) == 1
@@ -208,6 +212,9 @@ async def test_patch_part_rejects_a_rename_that_collides(srv):
     res = await server.patch_part("p1", website_id, server.PartPatch(name="backend"))
     assert res["ok"] is False
     assert "backend" in res["error"]
+    res_case = await server.patch_part("p1", website_id, server.PartPatch(name="BACKEND"))
+    assert res_case["ok"] is False
+    assert "BACKEND" in res_case["error"]
     assert (await db.get_part(website_id))["name"] == "website"
 
 
@@ -217,8 +224,9 @@ async def test_patch_part_allows_renaming_to_its_own_current_name(srv):
     a = await server.add_part("p1", server.PartCreate(name="backend", root_dir=str(be)))
     part_id = a["part"]["id"]
 
-    res = await server.patch_part("p1", part_id, server.PartPatch(name="backend"))
+    res = await server.patch_part("p1", part_id, server.PartPatch(name="Backend"))
     assert res["ok"] is True
+    assert (await db.get_part(part_id))["name"] == "Backend"
 
 
 # ---- a part is an existing checkout, never one Glyph conjures --------------

@@ -81,11 +81,12 @@ def test_scan_marks_existing_paths_and_name_conflicts(tmp_path):
     root = tmp_path / "solution"
     taken = _repo(root / "taken")
     _repo(root / "api")
+    _repo(root / "services" / "API")
 
     with TestClient(app) as client:
         project_id = _project(client, "Conflicts", root)
         assert client.post(f"/api/projects/{project_id}/parts", json={
-            "name": "api", "root_dir": str(taken),
+            "name": "API", "root_dir": str(taken),
         }).json()["ok"] is True
         # Adding the first part mirrors it into projects.root_dir. Restore the solution root so
         # this scan can cover both folders; the endpoint itself must never do that mirror update.
@@ -99,6 +100,9 @@ def test_scan_marks_existing_paths_and_name_conflicts(tmp_path):
     assert by_path["taken"]["name_conflict"] is False
     assert by_path["api"]["already_part"] is False
     assert by_path["api"]["name_conflict"] is True
+    # Case-insensitive disambiguation avoids colliding with the earlier `api` suggestion.
+    assert by_path["services/API"]["name"] == "API-2"
+    assert by_path["services/API"]["name_conflict"] is False
 
 
 def test_scan_marks_repositories_nested_inside_discovered_repositories(tmp_path):
