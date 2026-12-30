@@ -1,4 +1,4 @@
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { PartsPanel } from './PartsPanel'
 import { api } from '../lib/api'
@@ -159,23 +159,51 @@ describe('PartsPanel', () => {
     await waitFor(() => expect(api.linkRepos).toHaveBeenCalledWith('p1'))
   })
 
-  it('reports every part, not just the ones that linked', async () => {
+  it('reports every part with its linking status and keeps the aggregate summary', async () => {
     ;(api.getParts as any).mockResolvedValue({ parts: [] })
     ;(api.linkRepos as any).mockResolvedValue({
       ok: true,
       linked: { 'acme-api': 'example__acme-api' },
       already: ['acme-render-v2'],
       no_remote: ['acme.example'],
-      missing: [],
+      missing: ['acme-old'],
     })
     render(<PartsPanel projectId="p1" />)
     fireEvent.click(await screen.findByRole('button', { name: /link repositories/i }))
-    // the linked part
-    expect(await screen.findByText(/acme-api/)).toBeInTheDocument()
-    // a part that was already linked on an earlier run — not a failure
-    expect(screen.getByText(/acme-render-v2/)).toBeInTheDocument()
-    // and the part with no GitHub remote must still be named, not silently dropped
-    expect(screen.getByText(/acme\.example/)).toBeInTheDocument()
+
+    const report = await screen.findByLabelText('Per-part linking status')
+    const rows = within(report).getAllByRole('listitem')
+    expect(rows).toHaveLength(4)
+    const row = (name: string) => rows.find((item) => within(item).queryByText(name))!
+    expect(within(row('acme-api')).getByText('Linked')).toBeInTheDocument()
+    expect(within(row('acme-api')).getByText('example__acme-api')).toBeInTheDocument()
+    expect(within(row('acme-render-v2')).getByText('Already linked')).toBeInTheDocument()
+    expect(within(row('acme.example')).getByText('No GitHub remote')).toBeInTheDocument()
+    expect(within(row('acme-old')).getByText('Folder not found')).toBeInTheDocument()
+
+    expect(screen.getByLabelText('GitHub linking summary')).toHaveTextContent('Linked: 1')
+    expect(screen.getByLabelText('GitHub linking summary')).toHaveTextContent('Already linked: 1')
+    expect(screen.getByLabelText('GitHub linking summary')).toHaveTextContent('No GitHub remote: 1')
+    expect(screen.getByLabelText('GitHub linking summary')).toHaveTextContent('Folder not found: 1')
+    expect(screen.getByText(/these results do not change Issue desk modes/i)).toBeInTheDocument()
+  })
+
+  it('opens the Issue desk without linking repositories or changing desk modes', async () => {
+    ;(api.getParts as any).mockResolvedValue({ parts: [part('a', 'api')] })
+    const onOpenDesk = vi.fn()
+    render(<PartsPanel projectId="p1" onOpenDesk={onOpenDesk} />)
+
+    const openDesk = await screen.findByRole('button', { name: 'Open Issue desk' })
+    expect(openDesk.tagName).toBe('BUTTON')
+    openDesk.focus()
+    expect(openDesk).toHaveFocus()
+    expect(api.linkRepos).not.toHaveBeenCalled()
+    expect(api.setDesk).not.toHaveBeenCalled()
+
+    fireEvent.click(openDesk)
+    expect(onOpenDesk).toHaveBeenCalledTimes(1)
+    expect(api.linkRepos).not.toHaveBeenCalled()
+    expect(api.setDesk).not.toHaveBeenCalled()
   })
 })
 

@@ -5,7 +5,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 // one thing: what the Settings tab holds.
 vi.mock('./KnowledgePanel', () => ({ KnowledgePanel: () => <div data-testid="knowledge-panel" /> }))
 vi.mock('./DevEnvPanel', () => ({ DevEnvPanel: () => null }))
-vi.mock('./PartsPanel', () => ({ PartsPanel: () => null }))
+vi.mock('./PartsPanel', () => ({
+  PartsPanel: ({ onOpenDesk }: { onOpenDesk?: () => void }) => (
+    <button onClick={onOpenDesk}>Open Issue desk</button>
+  ),
+}))
+vi.mock('./DeskPanel', () => ({ DeskPanel: () => <div data-testid="desk-panel" /> }))
 vi.mock('./ResetProjectCard', () => ({
   ResetProjectCard: ({ projectId }: { projectId: string | null }) => (
     <button data-testid="reset-card">{projectId}</button>
@@ -17,6 +22,19 @@ import { useKnowledge } from '../store/knowledge'
 import { useProjects } from '../store/projects'
 
 const settings = () => render(<ProjectPanel projectId="p1" projectName="Media" tab="settings" />)
+
+describe('ProjectPanel — Parts navigation', () => {
+  it('opens the Issue desk tab from Parts without changing tabs externally first', () => {
+    const onTabChange = vi.fn()
+    render(<ProjectPanel projectId="p1" projectName="Media" onTabChange={onTabChange} />)
+
+    expect(screen.queryByTestId('desk-panel')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Open Issue desk' }))
+    expect(onTabChange).toHaveBeenCalledWith('desk')
+    expect(screen.getByTestId('desk-panel')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open Issue desk' })).toBeNull()
+  })
+})
 
 describe('ProjectPanel — Settings', () => {
   beforeEach(() => {

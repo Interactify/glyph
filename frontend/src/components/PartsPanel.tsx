@@ -41,8 +41,10 @@ function duplicateReason(
 
 // A part is one REPOSITORY of a solution — its own git, its own components. The
 // default part is what everything project-scoped still reads, so it is called out rather than hidden.
-export function PartsPanel({ projectId, onOpenSession }: {
-  projectId: string | null; onOpenSession?: (projectId: string, sessionId: string) => void
+export function PartsPanel({ projectId, onOpenSession, onOpenDesk }: {
+  projectId: string | null
+  onOpenSession?: (projectId: string, sessionId: string) => void
+  onOpenDesk?: () => void
 }) {
   const { parts, selectedId, loading } = useParts()
   const [adding, setAdding] = useState(false)
@@ -213,6 +215,20 @@ export function PartsPanel({ projectId, onOpenSession }: {
   const scannedRepositories = scanResult?.repositories ?? []
   const eligibleSelected = scannedRepositories.filter((repo) => selectedPaths.includes(repo.path)
     && !duplicateReason(repo, repo.name, scannedRepositories, parts))
+  const linkRows: { name: string; label: string; slug?: string; className: string }[] = linkResult ? [
+    ...Object.entries(linkResult.linked).map(([name, slug]) => ({
+      name, slug, label: 'Linked', className: 'text-[var(--success)]',
+    })),
+    ...linkResult.already.map((name) => ({
+      name, label: 'Already linked', className: 'text-[var(--muted)]',
+    })),
+    ...linkResult.no_remote.map((name) => ({
+      name, label: 'No GitHub remote', className: 'text-[var(--faint)]',
+    })),
+    ...linkResult.missing.map((name) => ({
+      name, label: 'Folder not found', className: 'text-[var(--warn)]',
+    })),
+  ] : []
 
   return (
     <main className="flex-1 flex flex-col bg-[var(--bg)] text-[var(--text)] min-w-0 min-h-0 overflow-y-auto">
@@ -225,6 +241,11 @@ export function PartsPanel({ projectId, onOpenSession }: {
             title="Read each part's git remote and register the matching GitHub repository, in place">
             Link repositories
           </Button>
+          {onOpenDesk && (
+            <Button variant="subtle" onClick={onOpenDesk} disabled={!projectId}>
+              Open Issue desk
+            </Button>
+          )}
           <Button onClick={() => setAdding(true)}>Add part</Button>
         </div>
       </PanelHeader>
@@ -325,31 +346,39 @@ export function PartsPanel({ projectId, onOpenSession }: {
       )}
 
       {linkResult && (
-        <Card className="mx-4 mt-3 p-3 space-y-1.5 text-xs">
-          <div className="flex items-center justify-between">
+        <Card className="mx-4 mt-3 p-3 space-y-3 text-xs">
+          <div className="flex items-center justify-between gap-2">
             <SectionHeader as="span">GitHub linking</SectionHeader>
             <Button variant="ghost" onClick={() => setLinkResult(null)}>Dismiss</Button>
           </div>
           {!linkResult.ok && <div className="text-[var(--danger)]">{linkResult.error || 'Could not link repositories.'}</div>}
-          {Object.keys(linkResult.linked).length > 0 && (
-            <div>
-              <span className="text-[var(--success)]">Linked — </span>
-              {Object.entries(linkResult.linked).map(([n, slug]) => `${n} → ${slug}`).join(', ')}
+          {linkResult.ok && (
+            <div aria-label="GitHub linking summary" className="flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
+              <span>Linked: {Object.keys(linkResult.linked).length}</span>
+              <span>Already linked: {linkResult.already.length}</span>
+              <span>No GitHub remote: {linkResult.no_remote.length}</span>
+              <span>Folder not found: {linkResult.missing.length}</span>
             </div>
           )}
-          {linkResult.already.length > 0 && (
-            <div><span className="text-[var(--muted)]">Already linked — </span>{linkResult.already.join(', ')}</div>
+          {linkRows.length > 0 && (
+            <>
+              <p className="text-[11px] text-[var(--faint)]">
+                Last link run only — these results do not change Issue desk modes.
+              </p>
+              <ul aria-label="Per-part linking status" className="space-y-2">
+                {linkRows.map((row) => (
+                  <li key={row.name} className="min-w-0 border-t border-[var(--border-soft)] pt-2 first:border-t-0 first:pt-0">
+                    <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between">
+                      <span className="min-w-0 break-words font-medium">{row.name}</span>
+                      <span className={`shrink-0 ${row.className}`}>{row.label}</span>
+                    </div>
+                    {row.slug && <div className="mt-1 break-all text-[11px] text-[var(--muted)]">{row.slug}</div>}
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
-          {linkResult.no_remote.length > 0 && (
-            <div>
-              <span className="text-[var(--faint)]">No GitHub remote — </span>{linkResult.no_remote.join(', ')}
-            </div>
-          )}
-          {linkResult.missing.length > 0 && (
-            <div><span className="text-[var(--warn)]">Folder not found — </span>{linkResult.missing.join(', ')}</div>
-          )}
-          {linkResult.ok && !Object.keys(linkResult.linked).length && !linkResult.already.length
-            && !linkResult.no_remote.length && !linkResult.missing.length && (
+          {linkResult.ok && linkRows.length === 0 && (
             <div className="text-[var(--faint)]">No parts to check.</div>
           )}
         </Card>

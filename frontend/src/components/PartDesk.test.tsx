@@ -38,6 +38,22 @@ describe('PartDesk — the issue desk on a part', () => {
     expect(await screen.findByText('Could not read branches: gh: Not Found (HTTP 404)')).toBeInTheDocument()
   })
 
+  it('preserves the per-part mode, scope and branch controls without activating on mount', async () => {
+    ;(api.getBranches as any).mockResolvedValue({ ok: true, branches: ['main', 'beta'], suggested: '' })
+    useRepos.setState({ repos: [repo({ desk_mode: 'fix', desk_branch: 'beta' })] } as never)
+    render(<PartDesk projectId="p1" part={part()} />)
+
+    expect(screen.getByRole('button', { name: 'Off' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Investigate' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Fix issues' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Autopilot' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'All open' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'New from now on' })).toBeInTheDocument()
+    await waitFor(() => expect((screen.getByLabelText('Works on') as HTMLSelectElement).value).toBe('beta'))
+    expect(api.linkRepos).not.toHaveBeenCalled()
+    expect(api.setDesk).not.toHaveBeenCalled()
+  })
+
   it('a part starts Off and Investigate waits for a branch', async () => {
     ;(api.getBranches as any).mockResolvedValue({ ok: true, branches: ['main', 'beta'], suggested: '' })
     ;(api.getGithubRepos as any).mockResolvedValue([repo()])    // what a reload after a save returns

@@ -160,7 +160,9 @@ export function ProjectPanel({ projectId, projectName, tab: tabProp, onTabChange
         </div>
       )}
 
-      {tab === 'parts' && <PartsPanel projectId={projectId} onOpenSession={onOpenSession} />}
+      {tab === 'parts' && (
+        <PartsPanel projectId={projectId} onOpenSession={onOpenSession} onOpenDesk={() => setTab('desk')} />
+      )}
       {tab === 'desk' && <DeskPanel projectId={projectId} onOpenSession={onOpenSession} />}
 
       {tab === 'devenv' && <DevEnvPanel projectId={projectId} />}
