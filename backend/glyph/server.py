@@ -9855,6 +9855,42 @@ async def list_repo_branches(slug: str):
     return {"ok": True, "branches": names, "suggested": candidates[0] if len(candidates) == 1 else ""}
 
 
+class BranchCreate(BaseModel):
+    name: str
+
+
+def _branch_name_problem(name: str) -> str:
+    """Why `name` cannot be a new branch, or "". The name goes into a GitHub API path, so only plain
+    names pass; `glyph/…` is where Glyph's own fix branches live, and a branch called `glyph` would
+    make every one of them impossible to create."""
+    parts = name.split("/")
+    if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", name) or ".." in name or name.endswith(".")
+            or any(not p or p.startswith(".") or p.endswith(".lock") for p in parts)):
+        return "a branch name is letters, digits, and - _ . / between them"
+    return "names starting with glyph are kept for Glyph's own branches" if parts[0] == "glyph" else ""
+
+
+@app.post("/api/github/repos/{slug}/branches")
+async def create_repo_branch(slug: str, body: BranchCreate):
+    """Create the branch the issue desk will work on, on GitHub, from the default branch as GitHub says
+    it now. Only on the person's click: a new branch is a decision about how the repository ships. The
+    local folder is not touched and the desk setting is not changed; a name that exists is left as it is."""
+    name = body.name.strip()
+    problem = _branch_name_problem(name)
+    if problem:
+        return JSONResponse({"ok": False, "error": problem}, status_code=400)
+    try:
+        default = await _repo_manager().repo_default_branch(slug)
+        if not default.get("ok"):
+            return default
+        made = await _repo_manager().ensure_branch(slug, name, default["default_branch"])
+    except KeyError:
+        return JSONResponse({"ok": False, "error": f"unknown repo: {slug}"}, status_code=404)
+    if not made.get("ok"):
+        return made
+    return {"ok": True, "branch": name, "from": default["default_branch"], "created": bool(made.get("created"))}
+
+
 @app.post("/api/github/repos/{slug}/sync")
 async def sync_github_repo(slug: str):
     try:

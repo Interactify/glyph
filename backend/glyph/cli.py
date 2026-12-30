@@ -386,6 +386,14 @@ def cmd_desk_status(args):
 def cmd_desk_branches(args):
     require_server()
     with _client() as c:
+        if args.create:
+            made = c.post(f"/api/github/repos/{args.slug}/branches", json={"name": args.create}).json()
+            if not made.get("ok"):
+                print(f"error: {made.get('error', 'could not create the branch')}", file=sys.stderr)
+                sys.exit(1)
+            print(f"created {made['branch']} from {made['from']}" if made["created"]
+                  else f"{made['branch']} already exists")
+            return
         res = c.get(f"/api/github/repos/{args.slug}/branches").json()
     if not res.get("ok"):
         print(f"error: {res.get('error', 'could not list branches')}", file=sys.stderr)
@@ -1132,8 +1140,9 @@ def build_parser() -> argparse.ArgumentParser:
     dst.add_argument("project_id")
     dst.set_defaults(func=cmd_desk_status)
 
-    db_ = sub.add_parser("desk-branches", help="list a repository's branches for the issue desk")
+    db_ = sub.add_parser("desk-branches", help="list a repository's branches for the issue desk, or create one")
     db_.add_argument("slug")
+    db_.add_argument("--create", metavar="NAME", help="create this branch on GitHub from the default branch")
     db_.set_defaults(func=cmd_desk_branches)
 
     ghp = sub.add_parser("github", help="GitHub connections: status / connect / disconnect")

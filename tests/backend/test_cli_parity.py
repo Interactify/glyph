@@ -47,6 +47,7 @@ CLI_COVERED = {
     ("PUT", "/api/projects/{project_id}/memory"): "glyph memory on|off",
     ("PUT", "/api/github/repos/{slug}/desk"): "glyph desk <slug> --mode/--scope/--branch/--project",
     ("GET", "/api/github/repos/{slug}/branches"): "glyph desk-branches <slug>",
+    ("POST", "/api/github/repos/{slug}/branches"): "glyph desk-branches <slug> --create <name>",
     ("GET", "/api/github/repos/{slug}/hunts"): "glyph desk-hunts <slug>",
     ("GET", "/api/projects/{project_id}/desk"): "glyph desk-status <project_id>",
     ("GET", "/api/github/status"): "glyph github status",

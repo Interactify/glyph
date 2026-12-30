@@ -1214,6 +1214,12 @@ export const api = {
   async getBranches(slug: string): Promise<{ ok: boolean; branches?: string[]; suggested?: string; error?: string }> {
     return (await apiFetch(`${API}/api/github/repos/${slug}/branches`)).json()
   },
+  // The person's explicit click: a new branch on GitHub, from the repository's default branch.
+  async createBranch(slug: string, name: string): Promise<{
+    ok: boolean; branch?: string; from?: string; created?: boolean; error?: string
+  }> {
+    return (await apiFetch(`${API}/api/github/repos/${slug}/branches`, json('POST', { name }))).json()
+  },
   async setProjectWorker(projectId: string, ref: string) {
     await apiFetch(`${API}/api/projects/${projectId}`, json('PATCH', { desk_worker_model: ref }))
   },

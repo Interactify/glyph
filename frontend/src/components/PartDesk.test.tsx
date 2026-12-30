@@ -69,6 +69,61 @@ describe('PartDesk — the issue desk on a part', () => {
       'o__r', { mode: 'investigate', scope: 'all', branch: 'beta', project_id: 'p1' }))
   })
 
+  describe('creating the branch to work on', () => {
+    async function openForm() {
+      ;(api.getBranches as any).mockResolvedValue({ ok: true, branches: ['main'], suggested: '' })
+      ;(api.getGithubRepos as any).mockResolvedValue([repo()])
+      useRepos.setState({ repos: [repo()] } as never)
+      render(<PartDesk projectId="p1" part={part()} />)
+      await screen.findByRole('option', { name: 'main' })
+      fireEvent.change(screen.getByLabelText('Works on'), { target: { value: '+create' } })
+      return screen.getByLabelText('New branch') as HTMLInputElement
+    }
+
+    it('offers beta from the default branch, and choosing it saves nothing yet', async () => {
+      expect((await openForm()).value).toBe('beta')
+      expect(screen.getByText('from main')).toBeInTheDocument()
+      expect(api.setDesk).not.toHaveBeenCalled()
+      expect(api.createBranch).not.toHaveBeenCalled()
+    })
+
+    it('creates it, picks it, and leaves the desk Off', async () => {
+      ;(api.createBranch as any).mockResolvedValue({ ok: true, branch: 'dev', from: 'main', created: true })
+      fireEvent.change(await openForm(), { target: { value: 'dev' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+      await waitFor(() => expect(api.setDesk).toHaveBeenCalledWith(
+        'o__r', { mode: 'off', scope: 'all', branch: 'dev', project_id: 'p1' }))
+      expect(api.createBranch).toHaveBeenCalledWith('o__r', 'dev')
+      expect((screen.getByLabelText('Works on') as HTMLSelectElement).value).toBe('dev')
+      expect(screen.queryByLabelText('New branch')).not.toBeInTheDocument()
+    })
+
+    it("shows GitHub's refusal at the field and keeps what was typed", async () => {
+      ;(api.createBranch as any).mockResolvedValue({ ok: false, error: 'gh: Forbidden (HTTP 403)' })
+      const input = await openForm()
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+      expect(await screen.findByText('gh: Forbidden (HTTP 403)')).toBeInTheDocument()
+      expect(input.value).toBe('beta')
+      expect(api.setDesk).not.toHaveBeenCalled()
+    })
+
+    it('says so when the server cannot be reached, and can be tried again', async () => {
+      ;(api.createBranch as any).mockRejectedValue(new Error('offline'))
+      await openForm()
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+      expect(await screen.findByText('Could not reach Glyph')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Create' })).not.toBeDisabled()
+    })
+
+    it('Cancel changes nothing', async () => {
+      await openForm()
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByLabelText('New branch')).not.toBeInTheDocument()
+      expect(api.createBranch).not.toHaveBeenCalled()
+      expect(api.setDesk).not.toHaveBeenCalled()
+    })
+  })
+
   it('the branch is pre-selected only when the server suggests one', async () => {
     ;(api.getBranches as any).mockResolvedValue({ ok: true, branches: ['main', 'beta'], suggested: 'beta' })
     useRepos.setState({ repos: [repo()] } as never)

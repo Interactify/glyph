@@ -1407,6 +1407,13 @@
   "list_repo_branches"
  ],
  [
+  "/api/github/repos/{slug}/branches",
+  [
+   "POST"
+  ],
+  "create_repo_branch"
+ ],
+ [
   "/api/github/repos/{slug}/sync",
   [
    "POST"

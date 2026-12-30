@@ -1,6 +1,7 @@
 """Storage and settings for the issue desk: one setting per repository (Off by default), a row per
 issue the desk holds, a stable id for this Glyph, and the routes and CLI that change them."""
 import httpx
+import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
 
@@ -117,6 +118,60 @@ def test_branches_suggests_only_when_unambiguous(monkeypatch, tmp_path):
         assert client.get("/api/github/repos/o__r/branches").json()["suggested"] == ""
 
 
+class _Creates:
+    def __init__(self, *, default=None, made=None):
+        self.default = default or {"ok": True, "default_branch": "main"}
+        self.made = made or {"ok": True, "created": True}
+        self.calls = []
+
+    async def repo_default_branch(self, slug):
+        return self.default
+
+    async def ensure_branch(self, slug, branch, from_branch):
+        self.calls.append((slug, branch, from_branch))
+        return self.made
+
+
+def test_create_branch_starts_at_the_live_default_and_leaves_the_desk_alone(monkeypatch, tmp_path):
+    with _client(monkeypatch, tmp_path) as client:
+        db = server.app.state.db
+        client.portal.call(_repo, db)
+        before = client.portal.call(db.get_github_repo, "o__r")
+        mgr = _Creates(default={"ok": True, "default_branch": "trunk"})
+        monkeypatch.setattr(server, "_repo_manager", lambda: mgr)
+        r = client.post("/api/github/repos/o__r/branches", json={"name": " beta "}).json()
+        assert r == {"ok": True, "branch": "beta", "from": "trunk", "created": True}
+        assert mgr.calls == [("o__r", "beta", "trunk")]
+        assert client.portal.call(db.get_github_repo, "o__r") == before
+
+
+def test_create_branch_that_exists_is_not_an_error(monkeypatch, tmp_path):
+    with _client(monkeypatch, tmp_path) as client:
+        monkeypatch.setattr(server, "_repo_manager", lambda: _Creates(made={"ok": True, "created": False}))
+        r = client.post("/api/github/repos/o__r/branches", json={"name": "beta"}).json()
+        assert r["ok"] and r["created"] is False
+
+
+def test_create_branch_says_what_github_said(monkeypatch, tmp_path):
+    with _client(monkeypatch, tmp_path) as client:
+        for mgr in (_Creates(default={"ok": False, "error": "HTTP 401"}),
+                    _Creates(made={"ok": False, "error": "HTTP 401"})):
+            monkeypatch.setattr(server, "_repo_manager", lambda m=mgr: m)
+            assert client.post("/api/github/repos/o__r/branches", json={"name": "beta"}).json() == {
+                "ok": False, "error": "HTTP 401"}
+
+
+@pytest.mark.parametrize("name", ["", "  ", "a b", "../main", "a..b", "a//b", "/a", "a/", "-a", "a?ref=b", "a#b",
+                                  "a.lock", "a.", "a/.b", "a.lock/b", "glyph", "glyph/fix-1"])
+def test_create_branch_refuses_a_bad_name_before_github_is_asked(monkeypatch, tmp_path, name):
+    with _client(monkeypatch, tmp_path) as client:
+        mgr = _Creates()
+        monkeypatch.setattr(server, "_repo_manager", lambda: mgr)
+        r = client.post("/api/github/repos/o__r/branches", json={"name": name})
+        assert r.status_code == 400 and r.json()["ok"] is False and r.json()["error"]
+        assert mgr.calls == []
+
+
 def test_glyph_desk_sends_the_setting(monkeypatch, capsys):
     calls = []
 
@@ -136,6 +191,21 @@ def test_glyph_desk_sends_the_setting(monkeypatch, capsys):
     args.func(args)
     assert [c for c in calls if c[0] == "PUT"] == [("PUT", "/api/github/repos/o__r/desk",
                       {"mode": "investigate", "scope": "all", "branch": "beta", "project_id": "p1"})]
+
+
+def test_glyph_desk_branches_creates_one(monkeypatch, capsys):
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json as _json
+        calls.append((request.method, request.url.path, _json.loads(request.content)))
+        return httpx.Response(200, json={"ok": True, "branch": "beta", "from": "main", "created": True})
+
+    _stub_client(monkeypatch, handler)
+    args = cli.build_parser().parse_args(["desk-branches", "o__r", "--create", "beta"])
+    args.func(args)
+    assert calls == [("POST", "/api/github/repos/o__r/branches", {"name": "beta"})]
+    assert capsys.readouterr().out == "created beta from main\n"
 
 
 def test_investigate_needs_a_project(monkeypatch, tmp_path):

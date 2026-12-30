@@ -1,11 +1,15 @@
 import { useEffect, useState } from 'react'
-import { Button, Pill, Select } from './ui'
+import { Button, Input, Pill, Select } from './ui'
 import { api, type DeskChoice, type DeskHunt, type DeskHuntStatus, type DeskSetting, type Part } from '../lib/api'
 import { useRepos } from '../store/repos'
 import { useParts } from '../store/parts'
 import { useProjects } from '../store/projects'
 import { useChatModels } from '../lib/sessionModel'
 import { useToasts } from '../store/toasts'
+
+// The "Works on" choice that opens the new-branch field. Never a branch: git allows the name, but the
+// server refuses to create one starting with +.
+const CREATE = '+create'
 
 // The issue desk on one part (docs/superpowers/specs/2026-11-28-issue-desk-investigate-design.md and
 // …-fix-deploy-hunt-design.md): Off, Investigate, Fix issues or Autopilot (Fix issues + Glyph's own bug hunt), all open issues or only new ones, and
@@ -18,6 +22,9 @@ export function PartDesk({ projectId, part }: { projectId: string; part: Part })
   const [branches, setBranches] = useState<string[] | null>(null)
   const [branch, setBranch] = useState('')
   const [note, setNote] = useState('')
+  const [newBranch, setNewBranch] = useState<string | null>(null)    // null = the field is closed
+  const [creating, setCreating] = useState(false)
+  const [createError, setCreateError] = useState('')
   const [hunt, setHunt] = useState<DeskHunt | null>(null)
   const [huntStatus, setHuntStatus] = useState<DeskHuntStatus | null>(null)
   const [triggeringHunt, setTriggeringHunt] = useState(false)
@@ -77,6 +84,34 @@ export function PartDesk({ projectId, part }: { projectId: string; part: Part })
     const res = await api.setDesk(repo.slug, body)
     if (!res?.ok) { useToasts.getState().push(res?.error || 'Could not change the issue desk', 'error'); return }
     await useRepos.getState().load()
+  }
+
+  function pickBranch(value: string) {
+    setCreateError('')
+    if (value === CREATE) { setNewBranch('beta'); return }
+    setNewBranch(null)
+    setBranch(value)
+    void save({ branch: value })
+  }
+
+  async function createBranch() {
+    const name = (newBranch ?? '').trim()
+    if (!repo || !name || creating) return
+    setCreating(true)
+    setCreateError('')
+    try {
+      const res = await api.createBranch(repo.slug, name)
+      const made = res?.ok ? res.branch : undefined
+      if (!made) { setCreateError(res?.error || 'Could not create the branch'); return }
+      setBranches((all) => (all ?? []).includes(made) ? all : [...(all ?? []), made])
+      setBranch(made)
+      setNewBranch(null)
+      await save({ branch: made })
+    } catch {
+      setCreateError('Could not reach Glyph')
+    } finally {
+      setCreating(false)
+    }
   }
 
   async function huntNow() {
@@ -139,12 +174,28 @@ export function PartDesk({ projectId, part }: { projectId: string; part: Part })
           </div>
           <label className="flex items-center gap-1.5">
             <span className="w-16">Works on</span>
-            <Select aria-label="Works on" className="py-0.5 text-[11px]" value={branch}
-                    onChange={(e) => { setBranch(e.target.value); void save({ branch: e.target.value }) }}>
+            <Select aria-label="Works on" className="py-0.5 text-[11px]" value={newBranch === null ? branch : CREATE}
+                    disabled={creating} onChange={(e) => pickBranch(e.target.value)}>
               <option value="">(pick a branch)</option>
               {(branches ?? []).map((b) => <option key={b} value={b}>{b}</option>)}
+              {branches && <option value={CREATE}>+ Create a branch…</option>}
             </Select>
           </label>
+          {newBranch !== null && (
+            <form className="flex items-center gap-1.5 flex-wrap"
+                  onSubmit={(e) => { e.preventDefault(); void createBranch() }}>
+              <span className="w-16" />
+              <span className="w-36">
+                <Input aria-label="New branch" value={newBranch} autoFocus disabled={creating}
+                       onChange={(e) => setNewBranch(e.target.value)} />
+              </span>
+              <span>from {repo.default_branch}</span>
+              <Button type="submit" disabled={creating || !newBranch.trim()}>{creating ? 'Creating…' : 'Create'}</Button>
+              <Button type="button" variant="subtle" disabled={creating}
+                      onClick={() => { setNewBranch(null); setCreateError('') }}>Cancel</Button>
+              {createError && <span role="alert" className="w-full text-[var(--warn)]">{createError}</span>}
+            </form>
+          )}
         </>
       )}
       {hunt && <div className="text-[var(--faint)]">Last hunted {ago(hunt.last_at)}: {hunt.result}</div>}
