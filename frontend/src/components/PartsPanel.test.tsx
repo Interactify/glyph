@@ -78,21 +78,38 @@ describe('PartsPanel', () => {
       'p1', { name: 'backend', root_dir: '/srv/backend' }))
   })
 
-  it('offers no folder picker when there is no desktop bridge', async () => {
+  it('uses the folder-picker fallback in a plain browser', async () => {
     ;(api.getParts as any).mockResolvedValue({ parts: [] })
+    ;(api.listFsDirs as any)
+      .mockResolvedValueOnce({
+        path: '/srv', parent: '/', home: '/srv', dirs: [{ name: 'backend', path: '/srv/backend' }],
+      })
+      .mockResolvedValueOnce({
+        path: '/srv/backend', parent: '/srv', home: '/srv', dirs: [],
+      })
     render(<PartsPanel projectId="p1" />)
     await openAddForm()
-    expect(screen.queryByRole('button', { name: /browse/i })).not.toBeInTheDocument()
-    // typing a path by hand still works — the browser must not be left worse off
-    expect(screen.getByPlaceholderText(/director/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /browse/i }))
+    expect(await screen.findByRole('dialog', { name: 'Choose folder' })).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'backend' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Choose this folder' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Choose this folder' }))
+    await waitFor(() => expect(screen.getByPlaceholderText(/director/i)).toHaveValue('/srv/backend'))
+    expect(screen.getByPlaceholderText(/name/i)).toHaveValue('backend')
   })
 
-  it('hides the folder picker when connected to a remote server', async () => {
-    bridge(async () => '/srv/backend', 'remote')
+  it('uses the folder-picker fallback when connected to a remote server', async () => {
+    const pickFolder = vi.fn(async () => '/local/backend')
+    bridge(pickFolder, 'remote')
     ;(api.getParts as any).mockResolvedValue({ parts: [] })
+    ;(api.listFsDirs as any).mockResolvedValue({
+      path: '/srv', parent: '/', home: '/srv', dirs: [],
+    })
     render(<PartsPanel projectId="p1" />)
     await openAddForm()
-    expect(screen.queryByRole('button', { name: /browse/i })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /browse/i }))
+    expect(await screen.findByRole('dialog', { name: 'Choose folder' })).toBeInTheDocument()
+    expect(pickFolder).not.toHaveBeenCalled()
   })
 
   it('fills the directory from the picker and names the part after the folder', async () => {
@@ -174,5 +191,137 @@ describe('PartsPanel — only the parts', () => {
     expect(screen.queryByText('Worker')).toBeNull()
     expect(screen.getByRole('button', { name: 'Link repositories' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Connect to GitHub' })).toBeNull()
+  })
+})
+
+
+describe('PartsPanel — folder discovery', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    useParts.setState({ parts: [], selectedId: null, loading: false })
+  })
+  afterEach(() => { delete (window as unknown as { glyph?: unknown }).glyph })
+
+  const scanned = (over: Record<string, unknown> = {}) => ({
+    path: '/srv/backend', relative_path: 'services/backend', name: 'backend',
+    already_part: false, name_conflict: false, nested: false, ...over,
+  })
+
+  it('scans the project root and shows repository paths and scan errors', async () => {
+    ;(api.getParts as any).mockResolvedValue({ parts: [] })
+    ;(api.scanParts as any).mockResolvedValue({
+      ok: true, root_dir: '/srv',
+      repositories: [scanned(), scanned({ path: '/srv/web', relative_path: 'web', name: 'web', nested: true })],
+      errors: [{ path: '/srv/private', message: 'Permission denied' }],
+    })
+    render(<PartsPanel projectId="p1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan project folders' }))
+    expect(await screen.findByText('services/backend')).toBeInTheDocument()
+    expect(api.scanParts).toHaveBeenCalledWith('p1')
+    expect(screen.getByText('/srv')).toBeInTheDocument()
+    expect(screen.getByText('Nested')).toBeInTheDocument()
+    expect(screen.getByText(/Permission denied/)).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Include services/backend' })).toBeChecked()
+  })
+
+  it('adds only the selected repositories with their edited names and reloads', async () => {
+    ;(api.getParts as any).mockResolvedValue({ parts: [] })
+    ;(api.scanParts as any).mockResolvedValue({
+      ok: true, root_dir: '/srv', errors: [],
+      repositories: [
+        scanned(),
+        scanned({ path: '/srv/web', relative_path: 'web', name: 'web' }),
+      ],
+    })
+    ;(api.addPart as any).mockResolvedValue({ ok: true, part: part('a', 'api') })
+    render(<PartsPanel projectId="p1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan project folders' }))
+    await screen.findByText('services/backend')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Include web' }))
+    fireEvent.change(screen.getByLabelText('Name for services/backend'), { target: { value: 'api' } })
+    fireEvent.click(screen.getByRole('button', { name: /add selected/i }))
+    await waitFor(() => expect(api.addPart).toHaveBeenCalledWith('p1', {
+      name: 'api', root_dir: '/srv/backend',
+    }))
+    expect(api.addPart).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(api.getParts).toHaveBeenCalled())
+  })
+
+  it('excludes duplicates and unresolved name conflicts but shows every badge', async () => {
+    ;(api.getParts as any).mockResolvedValue({ parts: [part('a', 'backend', { is_default: 1 })] })
+    ;(api.scanParts as any).mockResolvedValue({
+      ok: true, root_dir: '/srv', errors: [],
+      repositories: [
+        scanned({ already_part: true }),
+        scanned({ path: '/srv/api', relative_path: 'api', name: 'api', name_conflict: true }),
+        scanned({ path: '/srv/nested', relative_path: 'nested', name: 'nested', nested: true }),
+      ],
+    })
+    render(<PartsPanel projectId="p1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan project folders' }))
+    await screen.findByText('services/backend')
+    expect(screen.getByRole('checkbox', { name: 'Include services/backend' })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: 'Include api' })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: 'Include nested' })).toBeEnabled()
+    expect(screen.getByText('Already part')).toBeInTheDocument()
+    expect(screen.getAllByText('Name conflict').length).toBeGreaterThan(0)
+    expect(screen.getByText('Nested')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add selected' })).toBeInTheDocument()
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+
+    // A scan-time name conflict can be resolved by editing the suggestion, then explicitly selecting it.
+    fireEvent.change(screen.getByLabelText('Name for api'), { target: { value: 'api-v2' } })
+    expect(screen.getByRole('checkbox', { name: 'Include api' })).toBeEnabled()
+    expect(screen.queryByText('Name conflict')).toBeNull()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Include api' }))
+    expect(screen.getByText('2 selected')).toBeInTheDocument()
+  })
+
+  it('reports an individual failed add and continues the other selected adds', async () => {
+    ;(api.getParts as any).mockResolvedValue({ parts: [] })
+    ;(api.scanParts as any).mockResolvedValue({
+      ok: true, root_dir: '/srv', errors: [],
+      repositories: [scanned(), scanned({ path: '/srv/web', relative_path: 'web', name: 'web' })],
+    })
+    ;(api.addPart as any)
+      .mockResolvedValueOnce({ ok: false, error: 'Folder is not a git repository' })
+      .mockResolvedValueOnce({ ok: true, part: part('b', 'web') })
+    render(<PartsPanel projectId="p1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan project folders' }))
+    await screen.findByText('services/backend')
+    fireEvent.click(screen.getByRole('button', { name: /add selected/i }))
+    expect(await screen.findByText(/Could not add services\/backend: Folder is not a git repository/)).toBeInTheDocument()
+    await waitFor(() => expect(api.addPart).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(api.getParts).toHaveBeenCalled())
+  })
+
+  it('ignores a scan response from the previous project', async () => {
+    let resolveScan!: (value: unknown) => void
+    ;(api.getParts as any).mockResolvedValue({ parts: [] })
+    ;(api.scanParts as any).mockImplementation(() => new Promise((resolve) => { resolveScan = resolve }))
+    const { rerender } = render(<PartsPanel projectId="p1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan project folders' }))
+    rerender(<PartsPanel projectId="p2" />)
+    await act(async () => {
+      resolveScan({ ok: true, root_dir: '/srv', repositories: [scanned()], errors: [] })
+      await Promise.resolve()
+    })
+    expect(screen.queryByLabelText('Discovered repositories')).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: 'Include services/backend' })).toBeNull()
+  })
+
+  it('explains a missing root and an empty scan', async () => {
+    ;(api.getParts as any).mockResolvedValue({ parts: [] })
+    ;(api.scanParts as any).mockResolvedValueOnce({
+      ok: false, error: 'Project has no root directory', root_dir: '', repositories: [], errors: [],
+    })
+    const { unmount } = render(<PartsPanel projectId="p1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan project folders' }))
+    expect(await screen.findByText('Project has no root directory')).toBeInTheDocument()
+    unmount()
+    ;(api.scanParts as any).mockResolvedValueOnce({ ok: true, root_dir: '/srv', repositories: [], errors: [] })
+    render(<PartsPanel projectId="p1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan project folders' }))
+    expect(await screen.findByText('No repositories found under this root.')).toBeInTheDocument()
   })
 })

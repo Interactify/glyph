@@ -1,17 +1,42 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useParts } from '../store/parts'
 import { Button, Card, Input, PanelHeader, SectionHeader } from './ui'
 import { RowMenu, type RowAction } from './RowMenu'
 import { Icon } from './Icon'
 import { EmptyState } from './EmptyState'
+import { FolderPickerDialog } from './FolderPickerDialog'
 import { useToasts } from '../store/toasts'
 import { confirmAction } from '../store/confirm'
 import { OrientationCard } from './OrientationCard'
-import { api, type LinkReposResult, type Part } from '../lib/api'
+import { api, type LinkReposResult, type Part, type PartScanResult, type ScannedRepository } from '../lib/api'
 
 /** The folder a path points at, for naming a part after the repository you picked. */
 function folderName(path: string): string {
   return path.replace(/[/\\]+$/, '').split(/[/\\]/).pop() ?? ''
+}
+
+function normalizedName(name: string): string {
+  return name.trim().toLowerCase()
+}
+
+type ScanRow = ScannedRepository & { originalName: string }
+type ScanResult = Omit<PartScanResult, 'repositories'> & { repositories: ScanRow[] }
+
+/** A conflict is not just a badge: an edited, unique name can resolve a scan-time conflict. */
+function duplicateReason(
+  repo: ScanRow,
+  name: string,
+  repositories: ScanRow[],
+  parts: Part[],
+): string {
+  if (repo.already_part || parts.some((part) => part.root_dir === repo.path)) return 'Already part'
+  const candidate = normalizedName(name)
+  if (!candidate) return 'Name required'
+  const existing = parts.some((part) => normalizedName(part.name) === candidate)
+  const scanConflict = repositories.some((other) => other.path !== repo.path
+    && normalizedName(other.name) === candidate)
+  const unresolvedScanConflict = repo.name_conflict && normalizedName(repo.originalName) === candidate
+  return existing || scanConflict || unresolvedScanConflict ? 'Name conflict' : ''
 }
 
 // A part is one REPOSITORY of a solution — its own git, its own components. The
@@ -24,8 +49,23 @@ export function PartsPanel({ projectId, onOpenSession }: {
   const [name, setName] = useState('')
   const [dir, setDir] = useState('')
   const [linkResult, setLinkResult] = useState<LinkReposResult | null>(null)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [scanResult, setScanResult] = useState<ScanResult | null>(null)
+  const [scanning, setScanning] = useState(false)
+  const [selectedPaths, setSelectedPaths] = useState<string[]>([])
+  const [addingParts, setAddingParts] = useState(false)
+  const [addErrors, setAddErrors] = useState<Record<string, string>>({})
+  const scanRequest = useRef(0)
 
-  useEffect(() => { if (projectId) useParts.getState().load(projectId) }, [projectId])
+  useEffect(() => {
+    // A response from the previous project must not populate this project's Parts panel.
+    scanRequest.current += 1
+    setScanning(false)
+    if (projectId) void useParts.getState().load(projectId)
+    setScanResult(null)
+    setSelectedPaths([])
+    setAddErrors({})
+  }, [projectId])
 
   async function save() {
     if (!projectId) return
@@ -45,21 +85,119 @@ export function PartsPanel({ projectId, onOpenSession }: {
     if (Object.keys(res.linked).length > 0) await useParts.getState().load(projectId)
   }
 
-  // Native folder picker — desktop app only. It returns a LOCAL absolute path, so it is hidden when
-  // connected to a remote server (the part's root is resolved server-side, where a local path is
-  // wrong) and in a plain browser (no bridge). Same rule as the project root picker in ProjectPanel.
+  // The native bridge returns a path on this machine. A browser or a remote connection instead
+  // browses through the server-backed dialog, so picking a folder never depends on a local bridge.
   const picker = (window as { glyph?: { pickFolder?: () => Promise<string> } }).glyph?.pickFolder
   const isRemote = (window as { glyph?: { connection?: { mode?: string } } })
     .glyph?.connection?.mode === 'remote'
-  const canBrowse = Boolean(picker) && !isRemote
+  const useNativePicker = Boolean(picker) && !isRemote
 
-  async function browse() {
-    if (!picker) return
-    const picked = await picker()
-    if (!picked) return
+  function applyPickedFolder(picked: string) {
     setDir(picked)
     // Name the part after the folder you picked — but never over something you already typed.
     setName((current) => current.trim() || folderName(picked))
+    setPickerOpen(false)
+  }
+
+  async function browse() {
+    if (!useNativePicker || !picker) { setPickerOpen(true); return }
+    const picked = await picker()
+    if (picked) applyPickedFolder(picked)
+  }
+
+  async function scan() {
+    if (!projectId || scanning) return
+    const request = ++scanRequest.current
+    setScanning(true)
+    setScanResult(null)
+    setSelectedPaths([])
+    setAddErrors({})
+    try {
+      const result = await api.scanParts(projectId)
+      if (request !== scanRequest.current) return
+      const repositories = (result.repositories ?? []).map((repo) => ({ ...repo, originalName: repo.name }))
+      setScanResult({
+        ...result,
+        root_dir: result.root_dir ?? '',
+        repositories,
+        errors: result.errors ?? [],
+      })
+      setSelectedPaths(repositories
+        .filter((repo) => !duplicateReason(repo, repo.name, repositories, parts))
+        .map((repo) => repo.path))
+    } catch (error) {
+      if (request !== scanRequest.current) return
+      setScanResult({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Could not scan project folders',
+        root_dir: '', repositories: [], errors: [],
+      })
+    } finally {
+      if (request === scanRequest.current) setScanning(false)
+    }
+  }
+
+  function changeScannedName(repo: ScanRow, value: string) {
+    if (!scanResult) return
+    const repositories = scanResult.repositories.map((item) => item.path === repo.path
+      ? { ...item, name: value } : item)
+    setScanResult({ ...scanResult, repositories })
+    setSelectedPaths((current) => current.filter((path) => {
+      const candidate = repositories.find((item) => item.path === path)
+      return candidate && !duplicateReason(candidate, candidate.name, repositories, parts)
+    }))
+    setAddErrors((current) => {
+      const next = { ...current }
+      delete next[repo.path]
+      return next
+    })
+  }
+
+  function toggleScanned(path: string, checked: boolean) {
+    setSelectedPaths((current) => checked
+      ? [...new Set([...current, path])]
+      : current.filter((item) => item !== path))
+  }
+
+  async function addSelected() {
+    if (!projectId || !scanResult || addingParts) return
+    const repositories = scanResult.repositories.filter((repo) => selectedPaths.includes(repo.path)
+      && !duplicateReason(repo, repo.name, scanResult.repositories, parts))
+    if (repositories.length === 0) return
+    setAddingParts(true)
+    const failures: Record<string, string> = {}
+    const added: string[] = []
+    try {
+      // There is deliberately no bulk backend write here: each existing addPart call remains the
+      // source of truth, and a failure is reported against its own repository rather than hidden.
+      for (const repo of repositories) {
+        try {
+          const result = await useParts.getState().add(projectId, {
+            name: repo.name.trim(), root_dir: repo.path,
+          })
+          if (result.ok) added.push(repo.path)
+          else failures[repo.path] = result.error || 'Could not add this repository'
+        } catch (error) {
+          failures[repo.path] = error instanceof Error ? error.message : 'Could not add this repository'
+        }
+      }
+      setScanResult({
+        ...scanResult,
+        repositories: scanResult.repositories.map((repo) => added.includes(repo.path)
+          ? { ...repo, already_part: true } : repo),
+      })
+      setSelectedPaths((current) => current.filter((path) => !added.includes(path)))
+      setAddErrors(failures)
+    } finally {
+      // Reload even when some adds failed: successful rows and any server-side changes are visible.
+      try {
+        await useParts.getState().load(projectId)
+      } catch (error) {
+        useToasts.getState().push(error instanceof Error ? error.message : 'Could not reload parts', 'error')
+      } finally {
+        setAddingParts(false)
+      }
+    }
   }
 
   async function remove(p: Part) {
@@ -72,15 +210,119 @@ export function PartsPanel({ projectId, onOpenSession }: {
     if (ok) await useParts.getState().remove(projectId, p.id)
   }
 
+  const scannedRepositories = scanResult?.repositories ?? []
+  const eligibleSelected = scannedRepositories.filter((repo) => selectedPaths.includes(repo.path)
+    && !duplicateReason(repo, repo.name, scannedRepositories, parts))
+
   return (
     <main className="flex-1 flex flex-col bg-[var(--bg)] text-[var(--text)] min-w-0 min-h-0 overflow-y-auto">
-      <PanelHeader title="Parts — one repository each, maintained on its own">
-        <Button variant="subtle" onClick={linkRepos} disabled={!projectId}
-          title="Read each part's git remote and register the matching GitHub repository, in place">
-          Link repositories
-        </Button>
-        <Button onClick={() => setAdding(true)}>Add part</Button>
+      <PanelHeader title="Parts — one repository each, maintained on its own" className="flex-wrap">
+        <div className="flex max-w-full flex-wrap items-center gap-2">
+          <Button variant="subtle" onClick={scan} disabled={!projectId || scanning || addingParts}>
+            {scanning ? 'Scanning…' : 'Scan project folders'}
+          </Button>
+          <Button variant="subtle" onClick={linkRepos} disabled={!projectId}
+            title="Read each part's git remote and register the matching GitHub repository, in place">
+            Link repositories
+          </Button>
+          <Button onClick={() => setAdding(true)}>Add part</Button>
+        </div>
       </PanelHeader>
+
+      {scanning && (
+        <Card className="mx-4 mt-3 p-3 text-xs text-[var(--muted)]">
+          <span role="status">Scanning project folders…</span>
+        </Card>
+      )}
+
+      {scanResult && (
+        <Card className="mx-4 mt-3 p-3 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <SectionHeader as="span">Discovered repositories</SectionHeader>
+            <Button variant="ghost" onClick={() => { setScanResult(null); setSelectedPaths([]); setAddErrors({}) }}>
+              Dismiss
+            </Button>
+          </div>
+          <div className="break-all text-[11px] text-[var(--muted)]">
+            <span className="text-[var(--faint)]">Scanned root: </span>
+            {scanResult.root_dir || 'No root directory'}
+          </div>
+          {!scanResult.ok && (
+            <div role="alert" className="text-[var(--danger)]">
+              {scanResult.error || 'Could not scan this project folder.'}
+            </div>
+          )}
+          {scanResult.ok && scannedRepositories.length === 0 && (
+            <div className="text-[var(--muted)]">No repositories found under this root.</div>
+          )}
+          {scanResult.errors.length > 0 && (
+            <ul aria-label="Scan errors" className="space-y-1 text-[var(--danger)]">
+              {scanResult.errors.map((error) => (
+                <li key={`${error.path}-${error.message}`} className="break-all">
+                  <span className="text-[var(--muted)]">{error.path}: </span>{error.message}
+                </li>
+              ))}
+            </ul>
+          )}
+          {scannedRepositories.length > 0 && (
+            <ul aria-label="Discovered repositories" className="space-y-2">
+              {scannedRepositories.map((repo) => {
+                const duplicate = duplicateReason(repo, repo.name, scannedRepositories, parts)
+                const checked = selectedPaths.includes(repo.path) && !duplicate
+                return (
+                  <li key={repo.path} className="rounded-md border border-[var(--border-soft)] p-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="flex min-w-0 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          aria-label={`Include ${repo.relative_path}`}
+                          checked={checked}
+                          disabled={addingParts || Boolean(duplicate)}
+                          onChange={(event) => toggleScanned(repo.path, event.target.checked)}
+                        />
+                        <span className="break-all font-medium">{repo.relative_path}</span>
+                      </label>
+                      <Input
+                        aria-label={`Name for ${repo.relative_path}`}
+                        className="min-w-36 flex-1 sm:max-w-56"
+                        value={repo.name}
+                        disabled={addingParts}
+                        onChange={(event) => changeScannedName(repo, event.target.value)}
+                      />
+                      <div className="flex flex-wrap gap-1">
+                        {(repo.already_part || duplicate === 'Already part') && <span className="eyebrow">Already part</span>}
+                        {duplicate === 'Name conflict' && <span className="eyebrow text-[var(--warn)]">Name conflict</span>}
+                        {repo.nested && <span className="eyebrow">Nested</span>}
+                      </div>
+                    </div>
+                    {duplicate === 'Name required' && (
+                      <div className="mt-1 text-[11px] text-[var(--warn)]">{duplicate}</div>
+                    )}
+                    {addErrors[repo.path] && (
+                      <div role="alert" className="mt-1 break-all text-[var(--danger)]">
+                        Could not add {repo.relative_path}: {addErrors[repo.path]}
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+          {scannedRepositories.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-soft)] pt-2">
+              <span className="text-[11px] text-[var(--faint)]">
+                {eligibleSelected.length} selected
+              </span>
+              <Button
+                disabled={addingParts || eligibleSelected.length === 0}
+                onClick={addSelected}
+              >
+                {addingParts ? 'Adding…' : 'Add selected'}
+              </Button>
+            </div>
+          )}
+        </Card>
+      )}
 
       {linkResult && (
         <Card className="mx-4 mt-3 p-3 space-y-1.5 text-xs">
@@ -114,20 +356,18 @@ export function PartsPanel({ projectId, onOpenSession }: {
       )}
 
       {adding && (
-        <Card className="m-4 p-3 flex gap-2 items-center">
-          <Input placeholder="Name (e.g. backend)" value={name} onChange={(e) => setName(e.target.value)} />
-          <Input placeholder="Directory (absolute)" value={dir} onChange={(e) => setDir(e.target.value)} />
-          {canBrowse && (
-            <Button variant="subtle" onClick={browse} title="Choose the folder with a native picker">
-              <Icon name="project" size={13} /> Browse…
-            </Button>
-          )}
+        <Card className="m-4 p-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+          <Input aria-label="Part name" placeholder="Name (e.g. backend)" value={name} onChange={(e) => setName(e.target.value)} />
+          <Input aria-label="Part directory" placeholder="Directory (absolute)" value={dir} onChange={(e) => setDir(e.target.value)} />
+          <Button variant="subtle" onClick={browse} title={useNativePicker ? 'Choose the folder with a native picker' : 'Browse server folders'}>
+            <Icon name="project" size={13} /> Browse…
+          </Button>
           <Button onClick={save}>Save</Button>
           <Button variant="secondary" onClick={() => setAdding(false)}>Cancel</Button>
         </Card>
       )}
 
-      {!loading && parts.length === 0 && !adding && (
+      {!loading && parts.length === 0 && !adding && !scanResult && (
         <EmptyState title="No parts yet"
           hint="A solution is several repositories that must change together — a website, a backend, the services around it. Add one per repository." />
       )}
@@ -161,6 +401,14 @@ export function PartsPanel({ projectId, onOpenSession }: {
           </div>
         ))}
       </div>
+
+      {pickerOpen && (
+        <FolderPickerDialog
+          initialPath={dir}
+          onSelect={applyPickedFolder}
+          onClose={() => setPickerOpen(false)}
+        />
+      )}
     </main>
   )
 }

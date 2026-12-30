@@ -360,6 +360,22 @@ export type Part = {
   repo_slug: string | null; kind: string; is_default: number
 }
 
+export type ScannedRepository = {
+  path: string
+  relative_path: string
+  name: string
+  already_part: boolean
+  name_conflict: boolean
+  nested: boolean
+}
+export type PartScanResult = {
+  ok: boolean
+  error?: string
+  root_dir?: string
+  repositories: ScannedRepository[]
+  errors: { path: string; message: string }[]
+}
+
 // A part's folder already knows its own git remote — nothing typed. `linked` maps part name to the
 // slug Glyph derived and registered; `already` was linked on an earlier run (not a failure);
 // `no_remote` has no GitHub remote (an ordinary outcome, e.g. a site nobody pushed anywhere yet);
@@ -1128,6 +1144,9 @@ export const api = {
   },
   async linkRepos(projectId: string): Promise<LinkReposResult> {
     return (await apiFetch(`${API}/api/projects/${projectId}/parts/link-repos`, { method: 'POST' })).json()
+  },
+  async scanParts(projectId: string): Promise<PartScanResult> {
+    return (await apiFetch(`${API}/api/projects/${projectId}/parts/scan`, { method: 'POST' })).json()
   },
   async getOrientation(projectId: string, partId: string): Promise<OrientationResponse> {
     return (await apiFetch(`${API}/api/projects/${projectId}/parts/${partId}/orientation`)).json()

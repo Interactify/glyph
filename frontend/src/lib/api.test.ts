@@ -76,3 +76,20 @@ describe('api.createSession', () => {
     expect(Object.prototype.hasOwnProperty.call(seen.body, 'part_id')).toBe(false)
   })
 })
+
+
+describe('api.scanParts', () => {
+  it('posts to the project parts scan endpoint and returns the discovery contract', async () => {
+    const payload = {
+      ok: true, root_dir: '/srv', repositories: [], errors: [],
+    }
+    const fetchMock = vi.fn().mockResolvedValue({ json: async () => payload })
+    globalThis.fetch = fetchMock as any
+
+    await expect(api.scanParts('p1')).resolves.toEqual(payload)
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/api/projects/p1/parts/scan'),
+      expect.objectContaining({ method: 'POST' }),
+    )
+  })
+})

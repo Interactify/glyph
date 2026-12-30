@@ -1778,6 +1778,20 @@ async def list_parts(project_id: str):
     return {"parts": await app.state.db.list_parts(project_id)}
 
 
+@app.post("/api/projects/{project_id}/parts/scan")
+async def scan_part_repositories(project_id: str):
+    """Suggest repositories below the project's existing root; never adopt or modify them."""
+    from glyph.parts_scan import scan_repositories
+
+    project = await app.state.db.get_project(project_id)
+    if project is None:
+        return {"ok": False, "root_dir": "", "repositories": [], "errors": [],
+                "error": "no such project"}
+    parts = await app.state.db.list_parts(project_id)
+    return await asyncio.to_thread(
+        scan_repositories, project.get("root_dir") or "", parts)
+
+
 @app.post("/api/projects/{project_id}/parts")
 async def add_part(project_id: str, body: PartCreate):
     root, err = _part_root(body.root_dir)
