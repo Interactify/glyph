@@ -69,7 +69,6 @@ def manifest(owner: str, origin: str, *, existing: bool) -> dict:
         "name": f"Glyph {owner}" + (" 2" if existing else ""),
         "url": f"{origin}/",
         "public": False,
-        "hook_attributes": {"url": f"{origin}/api/github/app/hook", "active": False},
         "redirect_url": f"{origin}/api/github/app/created",
         "setup_url": f"{origin}/api/github/app/installed",
         "default_permissions": dict(PERMISSIONS),

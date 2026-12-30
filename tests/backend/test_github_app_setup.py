@@ -66,7 +66,8 @@ def test_manifest_for_org_and_user(gh):
     m = org["manifest"]
     assert m["name"] == "Glyph ExampleOrg" and m["public"] is False
     assert m["default_permissions"] == PERMS
-    assert m["hook_attributes"] == {"url": "http://localhost:8765/api/github/app/hook", "active": False}
+    # GitHub refuses a hook address it cannot reach, even an inactive one; Glyph polls and has no hook.
+    assert "hook_attributes" not in m
     assert m["redirect_url"] == "http://localhost:8765/api/github/app/created"
     assert m["setup_url"] == "http://localhost:8765/api/github/app/installed"
     user = _manifest(gh, "tas").json()
