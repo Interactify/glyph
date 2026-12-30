@@ -118,7 +118,7 @@ async def test_commit_fix_runs_no_hooks_or_fsmonitor(tmp_path):
 
 
 async def test_a_timed_out_before_run_is_no_proof(tmp_path, monkeypatch):
-    """I7: a check that timed out did not fail — it did not run."""
+    """I7: a check that timed out did not fail — it did not run, and skips the after-run."""
     import asyncio
     from glyph.github import desk_proof
     r, base = _repo(tmp_path)
@@ -133,6 +133,19 @@ async def test_a_timed_out_before_run_is_no_proof(tmp_path, monkeypatch):
     monkeypatch.setattr(desk_proof, "CHECK_TIMEOUT_S", 0.2)
     proof = await prove(str(r), base, head, "npm test", run=slow_before)
     assert proof.ok is False and proof.ran is False
+    assert len(calls) == 1
+
+
+def test_resolve_check_cmd_uses_local_venv_and_narrows_pytest(tmp_path):
+    from glyph.github.desk_proof import _resolve_check_cmd
+    venv_pytest = tmp_path / "backend" / ".venv" / "bin" / "pytest"
+    venv_pytest.parent.mkdir(parents=True)
+    venv_pytest.write_text("#!/bin/sh\n")
+    test_file = tmp_path / "tests" / "test_auth.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_ok(): pass\n")
+    cmd = _resolve_check_cmd(str(tmp_path), "pytest", "pytest -q", test_files=["tests/test_auth.py", "src/a.js"])
+    assert str(venv_pytest) in cmd and cmd.endswith("tests/test_auth.py") and "src/a.js" not in cmd
 
 
 async def test_only_the_files_the_fix_names_are_committed_and_the_rest_is_put_back(tmp_path):

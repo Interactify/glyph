@@ -157,6 +157,7 @@ class IssueDesk:
         self.apps: dict[str, dict] = {}
         self._task: asyncio.Task | None = None
         self._running: asyncio.Task | None = None
+        self._wake: asyncio.Event | None = None
         self._recovered = False
         self._labelled: set[str] = set()
         self.fix = FixStage(self)
@@ -216,6 +217,19 @@ class IssueDesk:
         if self._task is None:
             self._task = asyncio.create_task(self._loop())
 
+    def wake(self) -> None:
+        """Wake the poll loop early (e.g. when a desk run finishes or a repo's desk mode changes)."""
+        if self._wake is not None:
+            self._wake.set()
+
+    def _start_job(self, coro) -> None:
+        task = asyncio.create_task(coro)
+        def _done(t: asyncio.Task) -> None:
+            _log_failure(t)
+            self.wake()
+        task.add_done_callback(_done)
+        self._running = task
+
     async def stop(self) -> None:
         for t in (self._task, self._running):
             if t:
@@ -233,14 +247,22 @@ class IssueDesk:
                 await self._running
 
     async def _loop(self) -> None:
+        self._wake = asyncio.Event()
         while True:
+            self._wake.clear()
             try:
                 await self.tick()
                 self.last_error = None             # what failed once is not still failing
             except Exception as exc:
                 self.last_error = {"at": self.clock(), "error": f"{type(exc).__name__}: {exc}"}
                 traceback.print_exc()
-            await asyncio.sleep(self.poll_seconds)
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=self.poll_seconds)
+                # Brief yield after an early wake so rapid state transitions never spin tightly.
+                if self.poll_seconds > 1.0:
+                    await asyncio.sleep(1.0)
+            except TimeoutError:
+                pass
 
     # ---- one pass ----------------------------------------------------------------------------
     async def tick(self) -> None:
@@ -280,8 +302,7 @@ class IssueDesk:
                 except KeyError:
                     break
                 if claim is not None:
-                    self._running = asyncio.create_task(self.beta.run(mgr, repo, row, instance))
-                    self._running.add_done_callback(_log_failure)
+                    self._start_job(self.beta.run(mgr, repo, row, instance))
                     return
         for repo in repos:
             if repo.get("desk_mode") != "fix":
@@ -295,8 +316,7 @@ class IssueDesk:
                 except KeyError:
                     break
                 if claim is not None:
-                    self._running = asyncio.create_task(self.fix.run(mgr, repo, row, instance))
-                    self._running.add_done_callback(_log_failure)
+                    self._start_job(self.fix.run(mgr, repo, row, instance))
                     return
         for repo in repos:
             for row in await self.db.list_desk_issues(repo["slug"], state="queued"):
@@ -305,14 +325,12 @@ class IssueDesk:
                 except KeyError:
                     break
                 if claim is not None:
-                    self._running = asyncio.create_task(self._investigate(mgr, repo, row, claim, instance))
-                    self._running.add_done_callback(_log_failure)
+                    self._start_job(self._investigate(mgr, repo, row, claim, instance))
                     return
         # Nothing waits: Glyph looks for bugs itself — one part, on beta, as its own ordinary user.
         job = await self.hunt.next(mgr, repos)
         if job is not None:
-            self._running = asyncio.create_task(self.hunt.run(mgr, *job, instance))
-            self._running.add_done_callback(_log_failure)
+            self._start_job(self.hunt.run(mgr, *job, instance))
 
     async def _queue(self, mgr, repo: dict, bot: str) -> None:
         slug = repo["slug"]
@@ -382,6 +400,10 @@ class IssueDesk:
             return
         for state in ("answered", "question", "proposed", "queued-request", "queued-test"):
             for row in await self.db.list_desk_issues(repo["slug"], state=state):
+                # A tested PR already open on the default branch stays in `proposed` for a person to
+                # merge — re-queuing it would re-fix the same issue and fail creating a duplicate PR.
+                if state == "proposed" and int(row.get("pr_number") or 0) > 0:
+                    continue
                 await self.db.put_desk_issue(repo["slug"], row["number"], state="queued-fix", reason="")
 
     async def _follow_ups(self, mgr, repo: dict, bot: str) -> None:

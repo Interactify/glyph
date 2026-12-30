@@ -19,10 +19,12 @@ from glyph.github.desk_report import _evidence_line, check_report
 from glyph.tools.report_investigation import environment_talk
 
 HUNT_EVERY_S = int(os.environ.get("GLYPH_HUNT_EVERY_S", str(24 * 3600)))
-# When the last hunt filed real bugs and all of them have since been fixed and closed (open_found == 0),
-# keep going right away on the next tick until a hunt comes back clean (`nothing proven` → 24h rest).
+# When the last hunt filed real bugs and we are still below MAX_OPEN_FOUND, keep hunting right away
+# on the next idle tick until either the cap is reached or a hunt comes back clean (`nothing proven` → 24h rest).
 HUNT_AFTER_FIND_S = int(os.environ.get("GLYPH_HUNT_AFTER_FIND_S", "0"))
-MAX_OPEN_FOUND = 3
+# Transient hunt failures/timeouts retry after an hour instead of locking the part out for a full day.
+HUNT_RETRY_S = int(os.environ.get("GLYPH_HUNT_RETRY_S", "3600"))
+MAX_OPEN_FOUND = int(os.environ.get("GLYPH_MAX_OPEN_FOUND", "3"))
 KIND = "hunt"
 
 
@@ -150,9 +152,13 @@ class HuntStage:
                 continue
             last_row = next((h for h in await d.db.list_desk_hunts(repo["slug"]) if h["part"] == part), None)
             if last_row is not None:
-                cooldown = (HUNT_AFTER_FIND_S
-                            if (last_row.get("result") or "").startswith("filed ") and open_found == 0
-                            else HUNT_EVERY_S)
+                last_result = last_row.get("result") or ""
+                if last_result.startswith("filed ") and open_found < MAX_OPEN_FOUND:
+                    cooldown = HUNT_AFTER_FIND_S
+                elif last_result in ("the hunt did not finish", "the hunt hit an error"):
+                    cooldown = HUNT_RETRY_S
+                else:
+                    cooldown = HUNT_EVERY_S
                 if now - float(last_row["last_at"]) < cooldown:
                     continue
             key = -1.0 if last_row is None else float(last_row["last_at"])

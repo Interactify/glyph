@@ -9650,6 +9650,10 @@ async def set_repo_desk(slug: str, body: RepoDesk):
     hunt = body.mode == "autopilot"
     await app.state.db.set_desk(slug, mode="fix" if hunt else body.mode, scope=body.scope,
                                 branch=body.branch.strip(), project_id=body.project_id, hunt=hunt)
+    if body.mode != "off":
+        desk = getattr(app.state, "issue_desk", None)
+        if desk is not None:
+            desk.wake()
     return {"ok": True, "desk": {"mode": body.mode, "scope": body.scope,
                                  "branch": body.branch.strip(), "project_id": body.project_id}}
 

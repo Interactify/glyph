@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 import shutil
 import tempfile
 
 from glyph.github.desk_policy import DiffStats, Proof, categories, is_test_file
 
-CHECK_TIMEOUT_S = 600
-_DEPENDENCY_DIRS = ("node_modules", "vendor")
+CHECK_TIMEOUT_S = int(os.environ.get("GLYPH_CHECK_TIMEOUT_S", "180"))
+_DEPENDENCY_DIRS = ("node_modules", "vendor", ".venv", "backend/.venv", "frontend/node_modules")
 
 
 #: Every git call in a Worker's copy runs with hooks and fsmonitor off: the copy holds what a model
@@ -112,8 +113,10 @@ async def _scratch(path: str, sha: str) -> str:
         raise RuntimeError(f"could not make a scratch tree: {err.strip()}")
     for dep in _DEPENDENCY_DIRS:
         src = os.path.join(path, dep)
-        if os.path.isdir(src) and not os.path.exists(os.path.join(where, dep)):
-            os.symlink(src, os.path.join(where, dep))
+        dst = os.path.join(where, dep)
+        if os.path.isdir(src) and not os.path.exists(dst):
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            os.symlink(src, dst)
     return where
 
 
@@ -161,8 +164,24 @@ def _all_checks(root: str, *, include_build: bool = False) -> list[dict]:
     return checks
 
 
+def _resolve_check_cmd(where: str, check_name: str, cmd: str, test_files: list[str] | None = None) -> str:
+    """Use the repo's local venv pytest when present, and narrow pytest proofs to the fix's test files."""
+    resolved = cmd
+    if check_name == "pytest" or cmd.split()[:1] == ["pytest"]:
+        for rel in (".venv/bin/pytest", "backend/.venv/bin/pytest"):
+            candidate = os.path.join(where, rel)
+            if os.path.isfile(candidate):
+                rest = cmd[len("pytest"):] if cmd.startswith("pytest") else ""
+                resolved = shlex.quote(candidate) + rest
+                break
+        py_tests = [f for f in (test_files or []) if f.endswith(".py") and os.path.isfile(os.path.join(where, f))]
+        if py_tests:
+            resolved = f"{resolved} {shlex.join(py_tests)}"
+    return resolved
+
+
 async def run_check(path: str, sha: str, check_name: str, *, overlay: dict[str, str] | None = None,
-                    run=None, include_build: bool = False) -> tuple[bool, str, bool]:
+                    run=None, include_build: bool = False, test_files: list[str] | None = None) -> tuple[bool, str, bool]:
     """Run the repository's own check `check_name` on `sha` (plus `overlay`); (passed, output tail, ran).
 
     `ran` is False when the check does not exist or timed out: that is not a failure — a "before" run
@@ -175,9 +194,10 @@ async def run_check(path: str, sha: str, check_name: str, *, overlay: dict[str, 
         chosen = next((c for c in _all_checks(where, include_build=include_build) if c["name"] == check_name), None)
         if chosen is None:
             return False, "no such check", False
+        cmd = _resolve_check_cmd(where, check_name, chosen["cmd"], test_files=test_files)
         try:
             async with asyncio.timeout(CHECK_TIMEOUT_S):
-                code, output = await run(chosen["cmd"], cwd=where)
+                code, output = await run(cmd, cwd=where)
         except TimeoutError:
             return False, f"timed out after {CHECK_TIMEOUT_S}s", False
         return code == 0, (output or "")[-4000:], True
@@ -198,9 +218,15 @@ async def prove(path: str, base: str, head: str, check_name: str, *, run=None) -
                      else f"the repository has no check named {check_name!r}")
     changed = await changed_files(path, base, head)
     tests = {f: head for f in changed if is_test_file(f)}
+    test_files = sorted(tests)
     definitions = {f: base for f in changed if "check-definition" in categories([f])}
-    before_ok, before, before_ran = await run_check(path, base, check_name, overlay=tests, run=run)
-    after_ok, after, after_ran = await run_check(path, head, check_name, overlay=definitions, run=run)
+    before_ok, before, before_ran = await run_check(path, base, check_name, overlay=tests, run=run,
+                                                    test_files=test_files)
+    if not before_ran:
+        return Proof(ran=False, check=check_name, failed_before=False, passed_after=False,
+                     detail=f"before: {before[-600:]}")
+    after_ok, after, after_ran = await run_check(path, head, check_name, overlay=definitions, run=run,
+                                                 test_files=test_files)
     return Proof(ran=before_ran and after_ran, check=check_name, failed_before=not before_ok, passed_after=after_ok,
                  detail=f"before: {before[-600:]}\nafter: {after[-600:]}")
 

@@ -148,10 +148,41 @@ async def test_waiting_rows_from_before_go_on_to_the_fix(env):
     for n, st in ((1, "answered"), (2, "question"), (3, "proposed"), (4, "queued-request"), (5, "queued-test")):
         env.gh.add_issue(n)
         await env.db.put_desk_issue("o__r", n, state=st, reason="it was asked for with a go")
+    # A tested PR already open on the default branch must stay `proposed` for a person to merge.
+    env.gh.add_issue(6)
+    await env.db.put_desk_issue("o__r", 6, state="proposed", pr_number=42)
     await env.desk._waiting_to_solving(await env.db.get_github_repo("o__r"))
     for n in range(1, 6):
         row = await env.db.get_desk_issue("o__r", n)
         assert row["state"] == "queued-fix" and row["reason"] == "", n
+    kept = await env.db.get_desk_issue("o__r", 6)
+    assert kept["state"] == "proposed" and kept["pr_number"] == 42
+
+
+async def test_merge_reuses_existing_open_pr_instead_of_422(env):
+    real_tester(env)
+    env.gh.default_branch = "master"
+    await env.db.set_desk("o__r", mode="fix", scope="all", branch="master", project_id="p1")
+    updated = []
+
+    async def pr_for(slug, head, base):
+        return {"ok": True, "number": 7, "body": "old"}
+
+    async def update_pr_body(slug, number, body):
+        updated.append((slug, number, body))
+        return {"ok": True}
+
+    async def fail_create(*a, **kw):
+        return {"ok": False, "error": "gh: Validation Failed (HTTP 422)"}
+
+    env.gh.pr_for = pr_for
+    env.gh.update_pr_body = update_pr_body
+    env.gh.create_pr_rest = fail_create
+    env.gh.add_issue(1)
+    await run(env, 2)
+    row = await env.db.get_desk_issue("o__r", 1)
+    assert row["state"] == "proposed" and row["pr_number"] == 7
+    assert updated and updated[0][1] == 7
 
 
 async def test_investigate_mode_never_fixes(env):

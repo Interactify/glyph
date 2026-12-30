@@ -189,11 +189,20 @@ class TestStage:
             return
         body = "\n\n".join(x for x in (f"Fixes #{n}", report.get("summary") or "",
                                         "Tested before this PR was opened.") if x)
-        pr = await mgr.create_pr_rest(slug, head=f"glyph/fix-{n}", base=branch, title=f"Fix #{n}: {title}", body=body)
-        if not pr.get("ok"):
-            await fix.stop(mgr, repo, row, instance, f"the PR could not be opened ({pr.get('error', '')[:200]})")
-            return
-        number = pr["number"]
+        number = 0
+        if hasattr(mgr, "pr_for"):
+            existing_pr = await mgr.pr_for(slug, f"glyph/fix-{n}", branch)
+            if existing_pr.get("ok") and existing_pr.get("number"):
+                number = int(existing_pr["number"])
+                if hasattr(mgr, "update_pr_body"):
+                    await mgr.update_pr_body(slug, number, body)
+        if not number:
+            pr = await mgr.create_pr_rest(slug, head=f"glyph/fix-{n}", base=branch, title=f"Fix #{n}: {title}",
+                                          body=body)
+            if not pr.get("ok"):
+                await fix.stop(mgr, repo, row, instance, f"the PR could not be opened ({pr.get('error', '')[:200]})")
+                return
+            number = pr["number"]
         await d.db.put_desk_issue(slug, n, pr_number=number)
         # Glyph never merges into the default branch — whatever the settings say. A person merges.
         if branch == default:

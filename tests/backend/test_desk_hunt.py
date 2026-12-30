@@ -278,8 +278,22 @@ async def test_adaptive_cooldown_hunts_immediately_after_filed_issues_are_resolv
     await env.db.put_desk_hunt("o__r", "api", NOW - 300, "nothing proven")
     await run(env)
     assert env.engine.runs == []
-    # 5 minutes after a hunt that filed real bugs which are now all closed: hunts again right away.
+    # 5 minutes after a hunt that filed real bugs, with 1 open find still below MAX_OPEN_FOUND:
+    # keeps hunting immediately instead of locking out for 24 hours (e.g. while a default-branch PR awaits merge).
+    env.gh.add_issue(99, author="glyph-bot", assoc="COLLABORATOR")
+    env.gh.issues[99]["title"] = "An older unrelated bug"
+    env.gh.labels[99].add("glyph:found")
+    await env.db.put_desk_issue("o__r", 99, state="proposed", pr_number=100)
     await env.db.put_desk_hunt("o__r", "api", NOW - 300, "filed #99")
+    await run(env)
+    assert await kinds(env) == ["hunt"]
+
+
+async def test_transient_hunt_error_retries_after_retry_cooldown(env):
+    await env.db.put_desk_hunt("o__r", "api", NOW - 1800, "the hunt hit an error")
+    await run(env)
+    assert env.engine.runs == []
+    await env.db.put_desk_hunt("o__r", "api", NOW - 3700, "the hunt hit an error")
     await run(env)
     assert await kinds(env) == ["hunt"]
 
