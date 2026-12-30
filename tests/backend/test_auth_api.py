@@ -2,8 +2,10 @@ from fastapi.testclient import TestClient
 from glyph import config, server
 
 
-def _client(monkeypatch, tmp_path):
+def _client(monkeypatch, tmp_path, *, loopback=False):
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "s.db"))
+    if loopback:
+        return TestClient(server.app, client=("127.0.0.1", 50000))
     return TestClient(server.app)
 
 
@@ -77,12 +79,35 @@ def test_set_credentials_empty_password_rejected(monkeypatch, tmp_path):
 def test_enable_network_requires_credentials(monkeypatch, tmp_path):
     monkeypatch.setitem(server.LLM_SETTINGS, "auth_username", "")
     monkeypatch.setitem(server.LLM_SETTINGS, "auth_password_hash", "")
-    with _client(monkeypatch, tmp_path) as client:
+    with _client(monkeypatch, tmp_path, loopback=True) as client:
         # no creds yet → enabling is refused
         assert client.put("/api/auth/network", json={"enabled": True}).status_code == 400
         client.put("/api/auth/credentials", json={"username": "tas", "password": "hemmelig123"})
         r = client.put("/api/auth/network", json={"enabled": True})
         assert r.json()["network_access"] is True
         assert server.LLM_SETTINGS["network_access"] is True
-        # disabling is always allowed
+        # a local client can disable it
         assert client.put("/api/auth/network", json={"enabled": False}).json()["network_access"] is False
+
+
+def test_network_setting_requires_local_or_authenticated_client(monkeypatch, tmp_path):
+    from glyph.auth import hash_password
+
+    with _client(monkeypatch, tmp_path) as client:
+        monkeypatch.setitem(server.LLM_SETTINGS, "network_access", True)
+        monkeypatch.setitem(server.LLM_SETTINGS, "auth_username", "tas")
+        monkeypatch.setitem(server.LLM_SETTINGS, "auth_password_hash", hash_password("hemmelig123"))
+
+        # TestClient's default peer is non-loopback, like a request from another LAN device.
+        refused = client.put("/api/auth/network", json={"enabled": False})
+        assert refused.status_code == 403
+        assert server.LLM_SETTINGS["network_access"] is True
+        assert client.get("/api/projects").status_code == 401
+
+        # A valid session authorizes the same remote setting change.
+        login = client.post("/api/login", json={"username": "tas", "password": "hemmelig123"})
+        assert login.status_code == 200
+        changed = client.put("/api/auth/network", json={"enabled": False})
+        assert changed.status_code == 200
+        assert changed.json()["network_access"] is False
+        assert server.LLM_SETTINGS["network_access"] is False
