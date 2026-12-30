@@ -140,6 +140,41 @@ describe('PartDesk — the issue desk on a part', () => {
     expect(await screen.findByText('Last hunted 2 h ago: nothing proven')).toBeInTheDocument()
   })
 
+  it('shows live hunt status and lets the user trigger Hunt now', async () => {
+    ;(api.getBranches as any).mockResolvedValue({ ok: true, branches: ['main', 'beta'], suggested: 'beta' })
+    ;(api.getHunts as any).mockResolvedValue({
+      ok: true,
+      hunts: [{ part: 'site', last_at: Date.now() / 1000 - 300, result: 'filed #1' }],
+      status: { state: 'resting', reason: 'Resting after a clean sweep', areas_done: 3, areas_total: 8 },
+    })
+    ;(api.triggerHunt as any).mockResolvedValue({
+      ok: true, queued: true, busy: false,
+      status: { state: 'ready', reason: 'Hunt requested — starting on the next idle turn', areas_done: 3, areas_total: 8 },
+    })
+    useRepos.setState({ repos: [repo({ desk_mode: 'fix', desk_hunt: 1, desk_branch: 'main', desk_project_id: 'p1' })] } as never)
+    render(<PartDesk projectId="p1" part={part()} />)
+
+    expect(await screen.findByText(/Resting after a clean sweep · 3\/8 areas/)).toBeInTheDocument()
+    expect(screen.getByText(/Default branch \(main\)/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Hunt now' }))
+    await waitFor(() => expect(api.triggerHunt).toHaveBeenCalledWith('o__r'))
+    expect(await screen.findByText(/Hunt requested — starting on the next idle turn/)).toBeInTheDocument()
+  })
+
+  it('disables Hunt now when capped on open finds', async () => {
+    ;(api.getBranches as any).mockResolvedValue({ ok: true, branches: ['beta'], suggested: 'beta' })
+    ;(api.getHunts as any).mockResolvedValue({
+      ok: true,
+      hunts: [],
+      status: { state: 'capped', reason: '3/3 open finds — merge or close one to continue', open_found: 3, max_open_found: 3 },
+    })
+    useRepos.setState({ repos: [repo({ desk_mode: 'fix', desk_hunt: 1, desk_branch: 'beta', desk_project_id: 'p1' })] } as never)
+    render(<PartDesk projectId="p1" part={part()} />)
+
+    expect(await screen.findByText(/3\/3 open finds/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Hunt now' })).toBeDisabled()
+  })
+
   it('a repository set in another project is shown, not editable', async () => {
     useRepos.setState({ repos: [repo({ desk_mode: 'investigate', desk_branch: 'beta', desk_project_id: 'p2' })] } as never)
     render(<PartDesk projectId="p1" part={part()} />)

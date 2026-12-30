@@ -222,8 +222,19 @@ def test_hunts_route_lists_a_repositorys_hunts(monkeypatch, tmp_path):
         async def seed(db):
             await db.put_desk_hunt("o__r", "site", 5.0, "filed #31")
         client.portal.call(seed, server.app.state.db)
-        assert client.get("/api/github/repos/o__r/hunts").json() == {
-            "ok": True, "hunts": [{"part": "site", "last_at": 5.0, "result": "filed #31"}]}
+        got = client.get("/api/github/repos/o__r/hunts").json()
+        assert got["ok"] is True
+        assert got["hunts"] == [{"part": "site", "last_at": 5.0, "result": "filed #31"}]
+        assert got["status"]["state"] == "off"
+
+        # Triggering Hunt now refuses while Autopilot is off, then queues when enabled.
+        refused = client.post("/api/github/repos/o__r/hunts/now")
+        assert refused.status_code == 400
+        client.put("/api/github/repos/o__r/desk",
+                   json={"mode": "autopilot", "scope": "all", "branch": "beta", "project_id": "p1"})
+        triggered = client.post("/api/github/repos/o__r/hunts/now").json()
+        assert triggered["ok"] is True and triggered["queued"] is True
+        assert triggered["status"]["state"] == "ready"
 
 
 def test_the_lifespan_builds_the_whole_desk(monkeypatch, tmp_path):

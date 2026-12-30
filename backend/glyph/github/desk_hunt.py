@@ -8,6 +8,7 @@ check become issues (label `glyph:found`); a filed issue then enters the desk li
 At most once per part per 24 hours, and not while a repository has three open finds."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import traceback
@@ -26,6 +27,113 @@ HUNT_AFTER_FIND_S = int(os.environ.get("GLYPH_HUNT_AFTER_FIND_S", "0"))
 HUNT_RETRY_S = int(os.environ.get("GLYPH_HUNT_RETRY_S", "3600"))
 MAX_OPEN_FOUND = int(os.environ.get("GLYPH_MAX_OPEN_FOUND", "3"))
 KIND = "hunt"
+
+_AREA_SKIP = {
+    "node_modules", "vendor", "venv", "dist", "build", "target", "out", "coverage",
+    "tests", "test", "__tests__", "spec", "docs", "doc", "scripts", "migrations",
+    "public", "static", "assets", "third_party", "third-party", "submodules", "external", "Pods",
+    "__pycache__", "site-packages",
+}
+_CODE_EXTS = {
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+    ".go", ".rs", ".php", ".rb", ".java", ".kt", ".cs", ".swift", ".c", ".cpp", ".h", ".vue", ".svelte",
+}
+MAX_HUNT_AREAS = 48
+
+
+def discover_hunt_areas(root: str) -> list[str]:
+    """Return distinct source-code areas (relative paths) to rotate across during hunts.
+
+    Returns `[]` for empty or flat single-folder repositories so small repos are audited as a whole."""
+    if not root or not os.path.isdir(root):
+        return []
+
+    def has_direct_code(directory: str) -> bool:
+        try:
+            with os.scandir(directory) as it:
+                for entry in it:
+                    if entry.is_file(follow_symlinks=False):
+                        if os.path.splitext(entry.name)[1].lower() in _CODE_EXTS:
+                            return True
+        except OSError:
+            return False
+        return False
+
+    def child_dirs(directory: str) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        try:
+            with os.scandir(directory) as it:
+                for entry in sorted(it, key=lambda e: e.name):
+                    if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                        continue
+                    if entry.name.startswith(".") or entry.name in _AREA_SKIP:
+                        continue
+                    out.append((entry.name, entry.path))
+        except OSError:
+            return []
+        return out
+
+    areas: list[str] = []
+
+    def collect(directory: str, depth: int) -> None:
+        if len(areas) >= MAX_HUNT_AREAS:
+            return
+        subs = child_dirs(directory)
+        # Descend through wrapper dirs (e.g. `backend/glyph`, `frontend/src`) up to depth 3
+        # so we land on meaningful module folders (`backend/glyph/github`, `frontend/src/components`).
+        if depth < 3 and subs:
+            for _name, sub in subs:
+                collect(sub, depth + 1)
+            if depth >= 1 and has_direct_code(directory):
+                rel = os.path.relpath(directory, root).replace(os.sep, "/")
+                if rel != "." and rel not in areas and len(areas) < MAX_HUNT_AREAS:
+                    areas.append(rel)
+            return
+        if depth >= 1 and (has_direct_code(directory) or any(has_direct_code(s) for _, s in subs)):
+            rel = os.path.relpath(directory, root).replace(os.sep, "/")
+            if rel != "." and rel not in areas:
+                areas.append(rel)
+
+    collect(root, 0)
+    return areas if len(areas) >= 2 else []
+
+
+def _area_state_key(slug: str, part: str) -> str:
+    return f"desk_hunt_areas:{slug}:{part}"
+
+
+async def _load_area_state(db, slug: str, part: str) -> dict:
+    raw = await db.get_setting(_area_state_key(slug, part))
+    if not raw:
+        return {"areas": [], "covered": {}}
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            return {
+                "areas": [a for a in (data.get("areas") or []) if isinstance(a, str)],
+                "covered": {k: float(v) for k, v in (data.get("covered") or {}).items()
+                            if isinstance(k, str) and isinstance(v, (int, float))},
+            }
+    except (ValueError, TypeError):
+        pass
+    return {"areas": [], "covered": {}}
+
+
+async def _save_area_state(db, slug: str, part: str, state: dict) -> None:
+    await db.set_setting(_area_state_key(slug, part), json.dumps(state))
+
+
+def _unhunted_in_sweep(state: dict, now: float) -> list[str]:
+    """Areas in the repository that have not been audited within the current 24h sweep window."""
+    areas = state.get("areas") or []
+    covered = state.get("covered") or {}
+    return [a for a in areas if (now - float(covered.get(a, 0.0))) >= HUNT_EVERY_S]
+
+
+def _pick_next_area(areas: list[str], covered: dict[str, float]) -> str:
+    if not areas:
+        return ""
+    return min(areas, key=lambda a: (float(covered.get(a, 0.0)), a))
 
 
 def _words(text: str) -> set[str]:
@@ -69,7 +177,8 @@ def is_duplicate(finding: dict, existing: list[dict]) -> bool:
 
 
 def hunt_directive(part: str, *, beta_url: str, checks: list[str], copy: str = "", sha: str = "",
-                   setup: str = "", start_url: str = "", known_issues: list[str] | None = None) -> str:
+                   setup: str = "", start_url: str = "", known_issues: list[str] | None = None,
+                   focus_area: str = "", recent_areas: list[str] | None = None, max_findings: int = 3) -> str:
     if beta_url:
         start_hint = (f" Sign-in is at {start_url}; once signed in, use `read` or navigate to the app's "
                       "own pages instead of guessing `/`." if start_url else "")
@@ -95,6 +204,15 @@ def hunt_directive(part: str, *, beta_url: str, checks: list[str], copy: str = "
             "and logic bugs in real flows. Run the repository's own checks too."
         )
     parts = [opening]
+    if focus_area:
+        area_note = (f"Focus this pass primarily on `{focus_area}` (follow imports and callers into other "
+                     "files as needed to confirm a bug).")
+        if recent_areas:
+            area_note += " Recently audited areas: " + ", ".join(f"`{a}`" for a in recent_areas[:8]) + "."
+        parts.append(area_note)
+    if max_findings > 1:
+        parts.append(f"You may report up to {max_findings} independent, concrete bugs in this pass — do not "
+                     "stop after the first bug if you find another distinct real bug while auditing.")
     if copy:
         parts.append(f"Your copy of the code is `{copy}`" + (f", at {sha[:7]}" if sha else "")
                      + ". Use it to read the code and run checks; the person's own checkouts are closed to this run.")
@@ -121,6 +239,83 @@ class HuntStage:
     def __init__(self, desk):
         self.desk = desk
         self.prepare_deps = prepare_dependencies
+        self._forced: set[str] = set()
+        self._active: dict[str, dict] = {}
+        self.status_by_slug: dict[str, dict] = {}
+
+    def request_now(self, slug: str) -> None:
+        """Bypass cooldown for `slug` on the next idle tick."""
+        self._forced.add(slug)
+
+    def _record_status(self, slug: str, *, state: str, reason: str, part: str = "",
+                       open_found: int | None = None, next_at: float | None = None,
+                       area: str = "", areas_done: int = 0, areas_total: int = 0) -> None:
+        self.status_by_slug[slug] = {
+            "state": state,
+            "reason": reason,
+            "part": part,
+            "open_found": open_found,
+            "max_open_found": MAX_OPEN_FOUND,
+            "next_at": next_at,
+            "area": area,
+            "areas_done": areas_done,
+            "areas_total": areas_total,
+        }
+
+    async def describe(self, slug: str, repo: dict | None, part: str) -> dict:
+        """Human-readable status for the UI without hitting GitHub."""
+        if slug in self._active:
+            cur = self._active[slug]
+            return {**cur, "max_open_found": MAX_OPEN_FOUND}
+        cached = self.status_by_slug.get(slug)
+        area_state = await _load_area_state(self.desk.db, slug, part)
+        total = len(area_state["areas"])
+        now = self.desk.clock()
+        done = total - len(_unhunted_in_sweep(area_state, now)) if total else 0
+        if cached:
+            out = {**cached, "areas_done": done, "areas_total": total, "max_open_found": MAX_OPEN_FOUND}
+            if slug in self._forced and out["state"] in ("resting", "retry_wait"):
+                out["state"] = "ready"
+                out["reason"] = "Hunt requested — starting on the next idle turn"
+                out["next_at"] = None
+            return out
+        if not repo or repo.get("desk_mode") != "fix" or not repo.get("desk_hunt"):
+            return {"state": "off", "reason": "Autopilot is off", "part": part, "open_found": None,
+                    "max_open_found": MAX_OPEN_FOUND, "next_at": None, "area": "",
+                    "areas_done": done, "areas_total": total}
+        if slug in self._forced:
+            return {"state": "ready", "reason": "Hunt requested — starting on the next idle turn", "part": part,
+                    "open_found": None, "max_open_found": MAX_OPEN_FOUND, "next_at": None, "area": "",
+                    "areas_done": done, "areas_total": total}
+        last_row = next((h for h in await self.desk.db.list_desk_hunts(slug) if h["part"] == part), None)
+        if last_row is None:
+            return {"state": "ready", "reason": "Ready — starts on the next idle turn", "part": part,
+                    "open_found": None, "max_open_found": MAX_OPEN_FOUND, "next_at": None, "area": "",
+                    "areas_done": done, "areas_total": total}
+        last_result = last_row.get("result") or ""
+        last_at = float(last_row["last_at"])
+        unhunted = _unhunted_in_sweep(area_state, now)
+        if last_result.startswith("filed ") or (last_result == "nothing proven" and unhunted):
+            return {"state": "ready", "reason": "Ready — continues on the next idle turn", "part": part,
+                    "open_found": None, "max_open_found": MAX_OPEN_FOUND, "next_at": None, "area": "",
+                    "areas_done": done, "areas_total": total}
+        if last_result in ("the hunt did not finish", "the hunt hit an error"):
+            next_at = last_at + HUNT_RETRY_S
+            if now < next_at:
+                return {"state": "retry_wait", "reason": "Waiting to retry after a failed hunt", "part": part,
+                        "open_found": None, "max_open_found": MAX_OPEN_FOUND, "next_at": next_at, "area": "",
+                        "areas_done": done, "areas_total": total}
+            return {"state": "ready", "reason": "Ready to retry on the next idle turn", "part": part,
+                    "open_found": None, "max_open_found": MAX_OPEN_FOUND, "next_at": None, "area": "",
+                    "areas_done": done, "areas_total": total}
+        next_at = last_at + HUNT_EVERY_S
+        if now < next_at:
+            return {"state": "resting", "reason": "Resting after a clean sweep", "part": part,
+                    "open_found": None, "max_open_found": MAX_OPEN_FOUND, "next_at": next_at, "area": "",
+                    "areas_done": done, "areas_total": total}
+        return {"state": "ready", "reason": "Ready — starts on the next idle turn", "part": part,
+                "open_found": None, "max_open_found": MAX_OPEN_FOUND, "next_at": None, "area": "",
+                "areas_done": done, "areas_total": total}
 
     async def next(self, mgr, repos: list[dict]):
         """(repo, part name, deploy_or_None, user_or_None) of the next hunt, or None."""
@@ -128,11 +323,16 @@ class HuntStage:
         now = d.clock()
         best = None
         for repo in repos:
+            slug = repo["slug"]
             # Only on Autopilot: Fix issues works the issues people open and never files its own.
             if repo.get("desk_mode") != "fix" or not repo.get("desk_hunt"):
                 continue
             pid = repo.get("desk_project_id") or ""
             part = await d._part_name(repo)
+            area_state = await _load_area_state(d.db, slug, part)
+            total_areas = len(area_state["areas"])
+            unhunted = _unhunted_in_sweep(area_state, now)
+            done_areas = total_areas - len(unhunted) if total_areas else 0
             deploys = await d.db.list_desk_deploys(pid)
             covering = [dep for dep in deploys if part in (dep.get("parts") or [])]
             if covering:
@@ -140,30 +340,57 @@ class HuntStage:
                 proj = await d.db.get_project(pid) or {}
                 user = glyph_accounts(proj.get("surfaces") or "").get(USER)
                 if dep is None or user is None:
+                    self._record_status(slug, state="blocked", part=part,
+                                        reason="Waiting for a working beta deploy and test account",
+                                        areas_done=done_areas, areas_total=total_areas)
                     continue
             else:
                 # Pure backend/worker part with no web deploy: allow a code-only hunt (no browser).
                 dep, user = None, None
-            got = await mgr.list_open_issues_rest(repo["slug"])
+            got = await mgr.list_open_issues_rest(slug)
             if not got.get("ok"):
+                self._record_status(slug, state="blocked", part=part,
+                                    reason=f"GitHub read failed ({got.get('error') or 'no answer'})",
+                                    areas_done=done_areas, areas_total=total_areas)
                 continue
             open_found = sum(1 for i in got["issues"] if FOUND in (i.get("labels") or []))
             if open_found >= MAX_OPEN_FOUND:
+                self._forced.discard(slug)
+                self._record_status(
+                    slug, state="capped", part=part, open_found=open_found,
+                    reason=f"{open_found}/{MAX_OPEN_FOUND} open finds — merge or close one to continue",
+                    areas_done=done_areas, areas_total=total_areas,
+                )
                 continue
-            last_row = next((h for h in await d.db.list_desk_hunts(repo["slug"]) if h["part"] == part), None)
-            if last_row is not None:
+            forced = slug in self._forced
+            last_row = next((h for h in await d.db.list_desk_hunts(slug) if h["part"] == part), None)
+            if last_row is not None and not forced:
                 last_result = last_row.get("result") or ""
+                last_at = float(last_row["last_at"])
                 if last_result.startswith("filed ") and open_found < MAX_OPEN_FOUND:
+                    cooldown = HUNT_AFTER_FIND_S
+                elif last_result == "nothing proven" and unhunted:
                     cooldown = HUNT_AFTER_FIND_S
                 elif last_result in ("the hunt did not finish", "the hunt hit an error"):
                     cooldown = HUNT_RETRY_S
                 else:
                     cooldown = HUNT_EVERY_S
-                if now - float(last_row["last_at"]) < cooldown:
+                if now - last_at < cooldown:
+                    state = "retry_wait" if cooldown == HUNT_RETRY_S else "resting"
+                    reason = ("Waiting to retry after a failed hunt" if state == "retry_wait"
+                              else "Resting after a clean sweep")
+                    self._record_status(slug, state=state, part=part, open_found=open_found,
+                                        next_at=last_at + cooldown, reason=reason,
+                                        areas_done=done_areas, areas_total=total_areas)
                     continue
-            key = -1.0 if last_row is None else float(last_row["last_at"])
+            self._record_status(slug, state="ready", part=part, open_found=open_found,
+                                reason="Ready — starting on this turn",
+                                areas_done=done_areas, areas_total=total_areas)
+            key = -2.0 if forced else (-1.0 if last_row is None else float(last_row["last_at"]))
             if best is None or key < best[0]:
                 best = (key, repo, part, dep, user)
+        if best is not None:
+            self._forced.discard(best[1]["slug"])
         return None if best is None else best[1:]
 
     async def _known_issues(self, mgr, slug: str) -> tuple[list[dict], list[dict]]:
@@ -184,21 +411,44 @@ class HuntStage:
         d = self.desk
         slug = repo["slug"]
         result = "nothing proven"
+        focus_area = ""
         try:
             path, sha = await d.checkout(mgr, repo, repo.get("desk_branch") or "", home=d.home, sub="hunt")
             setup = await self.prepare_deps(path)
             from glyph.tools.repo_check import RepoCheckTool
             checks = [c["name"] for c in RepoCheckTool(root=path).available()]
             open_issues, closed_issues = await self._known_issues(mgr, slug)
+            open_found_count = sum(1 for i in open_issues if FOUND in (i.get("labels") or []))
+            room = max(1, MAX_OPEN_FOUND - open_found_count)
             known_titles = [f"#{i['number']} ({i.get('state', 'open')}): {i.get('title') or ''}"
                             for i in [*open_issues, *closed_issues[:15]] if i.get("title")]
+
+            areas = discover_hunt_areas(path)
+            area_state = await _load_area_state(d.db, slug, part)
+            covered = {k: v for k, v in area_state["covered"].items() if k in areas}
+            focus_area = _pick_next_area(areas, covered)
+            recent_areas = [a for a, _t in sorted(covered.items(), key=lambda kv: kv[1], reverse=True)
+                            if a != focus_area]
+            self._active[slug] = {
+                "state": "running",
+                "reason": f"Hunting {focus_area}…" if focus_area else f"Hunting {part}…",
+                "part": part,
+                "open_found": open_found_count,
+                "next_at": None,
+                "area": focus_area,
+                "areas_done": len([a for a in areas if (d.clock() - float(covered.get(a, 0.0))) < HUNT_EVERY_S]),
+                "areas_total": len(areas),
+            }
+
             beta_url = dep["beta_url"] if dep else ""
             start_url = getattr(user, "sign_in_url", "") if user else ""
+            title = f"🔭 hunt · {part} ({focus_area})" if focus_area else f"🔭 hunt · {part}"
             sid = await d._start_session(
-                repo, None, kind=KIND, title=f"🔭 hunt · {part}", path=path, url=beta_url,
+                repo, None, kind=KIND, title=title, path=path, url=beta_url,
                 model=await d._worker_model(repo), accounts=[user] if user else None,
                 text=hunt_directive(part, beta_url=beta_url, checks=checks, copy=path, sha=sha,
-                                    setup=setup, start_url=start_url, known_issues=known_titles))
+                                    setup=setup, start_url=start_url, known_issues=known_titles,
+                                    focus_area=focus_area, recent_areas=recent_areas, max_findings=room))
             outcome = await d._await_session(sid)
             events = await d.db.get_tool_events(sid)
             report = last_report(events, "report_hunt") if outcome not in ("timeout", "gone") else None
@@ -215,11 +465,17 @@ class HuntStage:
                                                  details=details, on_beta=bool(beta_url))
                 if filed:
                     result = "filed " + ", ".join(f"#{n}" for n in filed)
+                if areas and focus_area:
+                    covered[focus_area] = d.clock()
+                    await _save_area_state(d.db, slug, part, {"areas": areas, "covered": covered})
             elif outcome in ("timeout", "gone"):
                 result = "the hunt did not finish"
         except Exception:                                  # noqa: BLE001 — a failed hunt is just recorded
             traceback.print_exc()
             result = "the hunt hit an error"
+        finally:
+            self._active.pop(slug, None)
+            self.status_by_slug.pop(slug, None)
         await d.db.put_desk_hunt(slug, part, d.clock(), result)
 
     async def _upload_screenshots(self, mgr, repo: dict, part: str, shots: list[str]) -> dict[str, str]:

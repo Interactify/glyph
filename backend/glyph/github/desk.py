@@ -371,7 +371,12 @@ class IssueDesk:
                 continue
             seeded = await self._seed_from_github(mgr, slug, i["number"])
             if not seeded:
-                await self.db.put_desk_issue(slug, i["number"], state="queued")
+                # Glyph's own bug-hunt issues (`glyph:found`) already carry verified evidence and repro
+                # steps. In Fix/Autopilot mode, skip a redundant investigation pass and go straight to fixing.
+                from glyph.github.desk_fix import FOUND
+                own_find = FOUND in (i.get("labels") or [])
+                initial = "queued-fix" if (own_find and repo.get("desk_mode") == "fix") else "queued"
+                await self.db.put_desk_issue(slug, i["number"], state=initial)
 
     async def _seed_from_github(self, mgr, slug: str, number: int) -> bool:
         """An issue another Glyph (or this one, before its table was lost) already answered: read

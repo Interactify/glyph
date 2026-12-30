@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Pill, Select } from './ui'
-import { api, type DeskChoice, type DeskHunt, type DeskSetting, type Part } from '../lib/api'
+import { Button, Pill, Select } from './ui'
+import { api, type DeskChoice, type DeskHunt, type DeskHuntStatus, type DeskSetting, type Part } from '../lib/api'
 import { useRepos } from '../store/repos'
 import { useParts } from '../store/parts'
 import { useProjects } from '../store/projects'
@@ -19,6 +19,8 @@ export function PartDesk({ projectId, part }: { projectId: string; part: Part })
   const [branch, setBranch] = useState('')
   const [note, setNote] = useState('')
   const [hunt, setHunt] = useState<DeskHunt | null>(null)
+  const [huntStatus, setHuntStatus] = useState<DeskHuntStatus | null>(null)
+  const [triggeringHunt, setTriggeringHunt] = useState(false)
 
   useEffect(() => {
     if (!repo) return
@@ -37,13 +39,24 @@ export function PartDesk({ projectId, part }: { projectId: string; part: Part })
     })()
   }, [repo?.slug]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Glyph's own hunt for bugs on beta: one line, the last one for this part.
+  // Glyph's own hunt for bugs: last result plus live hunt status, refreshed while Autopilot is on.
   useEffect(() => {
-    if (!repo || repo.desk_mode !== 'fix' || !repo.desk_hunt) return
-    void (async () => {
-      const r = await api.getHunts(repo.slug)
-      setHunt((r?.hunts ?? []).find((h) => h.part === part.name) ?? null)
-    })()
+    if (!repo || repo.desk_mode !== 'fix' || !repo.desk_hunt) {
+      setHunt(null)
+      setHuntStatus(null)
+      return
+    }
+    let live = true
+    const load = () => {
+      void Promise.resolve().then(() => api.getHunts(repo.slug)).then((r) => {
+        if (!live || !r) return
+        setHunt((r.hunts ?? []).find((h) => h.part === part.name) ?? null)
+        setHuntStatus(r.status ?? null)
+      }).catch(() => {})
+    }
+    load()
+    const id = setInterval(load, 20_000)
+    return () => { live = false; clearInterval(id) }
   }, [repo?.slug, repo?.desk_mode, repo?.desk_hunt, part.name]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const elsewhere = repo && repo.desk_mode && repo.desk_mode !== 'off' && repo.desk_project_id
@@ -64,6 +77,25 @@ export function PartDesk({ projectId, part }: { projectId: string; part: Part })
     const res = await api.setDesk(repo.slug, body)
     if (!res?.ok) { useToasts.getState().push(res?.error || 'Could not change the issue desk', 'error'); return }
     await useRepos.getState().load()
+  }
+
+  async function huntNow() {
+    if (!repo || triggeringHunt) return
+    setTriggeringHunt(true)
+    try {
+      const res = await api.triggerHunt(repo.slug)
+      if (!res?.ok) {
+        useToasts.getState().push(res?.error || 'Could not start bug hunt', 'error')
+        return
+      }
+      if (res.status) setHuntStatus(res.status)
+      useToasts.getState().push(
+        res.busy ? 'Bug hunt queued — starts as soon as the current run finishes' : 'Bug hunt started',
+        'success',
+      )
+    } finally {
+      setTriggeringHunt(false)
+    }
   }
 
   // On the repository's default branch Glyph never merges: Fix opens PRs and a person merges them.
@@ -116,9 +148,38 @@ export function PartDesk({ projectId, part }: { projectId: string; part: Part })
         </>
       )}
       {hunt && <div className="text-[var(--faint)]">Last hunted {ago(hunt.last_at)}: {hunt.result}</div>}
+      {repo && mode === 'autopilot' && (
+        <div className="flex flex-wrap items-center gap-2 text-[var(--faint)]">
+          {huntStatus && (
+            <span className={huntStatus.state === 'capped' || huntStatus.state === 'blocked' ? 'text-[var(--warn)]' : ''}>
+              {huntStatus.reason}
+              {huntStatus.next_at ? ` (until ${clockTime(huntStatus.next_at)})` : ''}
+              {huntStatus.areas_total ? ` · ${huntStatus.areas_done ?? 0}/${huntStatus.areas_total} areas` : ''}
+            </span>
+          )}
+          <Button
+            type="button"
+            variant="subtle"
+            disabled={triggeringHunt || huntStatus?.state === 'running' || huntStatus?.state === 'capped'}
+            onClick={() => void huntNow()}
+          >
+            {huntStatus?.state === 'running' ? 'Hunting…' : triggeringHunt ? 'Starting…' : 'Hunt now'}
+          </Button>
+        </div>
+      )}
+      {mode === 'autopilot' && prsOnly && (
+        <div className="text-[var(--faint)]">
+          Default branch ({branch}) — PRs wait for you to merge. Pick a working branch for auto-merge.
+        </div>
+      )}
       {note && <div className="text-[var(--faint)]">{note}</div>}
     </div>
   )
+}
+
+function clockTime(seconds: number): string {
+  const d = new Date(seconds * 1000)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
 function ago(seconds: number): string {

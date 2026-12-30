@@ -9800,9 +9800,42 @@ async def remove_deploy(project_id: str, deploy_id: str):
 
 @app.get("/api/github/repos/{slug}/hunts")
 async def list_repo_hunts(slug: str):
-    """Glyph's own bug hunts on this repository's part: when, and what came of it."""
+    """Glyph's own bug hunts on this repository's part: when, what came of it, and live status."""
     rows = await app.state.db.list_desk_hunts(slug)
-    return {"ok": True, "hunts": [{"part": r["part"], "last_at": r["last_at"], "result": r["result"]} for r in rows]}
+    desk = getattr(app.state, "issue_desk", None)
+    repo = await app.state.db.get_github_repo(slug)
+    status = None
+    if desk is not None and repo is not None:
+        part = await desk._part_name(repo)
+        status = await desk.hunt.describe(slug, repo, part)
+    return {
+        "ok": True,
+        "hunts": [{"part": r["part"], "last_at": r["last_at"], "result": r["result"]} for r in rows],
+        "status": status,
+    }
+
+
+@app.post("/api/github/repos/{slug}/hunts/now")
+async def trigger_repo_hunt(slug: str):
+    """Ask the issue desk to run a bug hunt on this repository on the next idle turn (bypasses cooldown)."""
+    repo = await app.state.db.get_github_repo(slug)
+    if repo is None:
+        return JSONResponse({"ok": False, "error": "no such repository"}, status_code=404)
+    if repo.get("desk_mode") != "fix" or not repo.get("desk_hunt"):
+        return JSONResponse({"ok": False, "error": "enable Autopilot on this repository first"}, status_code=400)
+    if not (repo.get("desk_branch") or "").strip():
+        return JSONResponse({"ok": False, "error": "pick the branch Glyph works on first"}, status_code=400)
+    desk = getattr(app.state, "issue_desk", None)
+    if desk is None:
+        return JSONResponse({"ok": False, "error": "issue desk is not running"}, status_code=503)
+    cached = desk.hunt.status_by_slug.get(slug)
+    if cached and cached.get("state") == "capped":
+        return {"ok": False, "error": cached.get("reason") or "open finds limit reached"}
+    desk.hunt.request_now(slug)
+    desk.wake()
+    part = await desk._part_name(repo)
+    status = await desk.hunt.describe(slug, repo, part)
+    return {"ok": True, "queued": True, "busy": desk.model_busy(), "status": status}
 
 
 #: A branch Glyph may pre-select as the one it works on — only when exactly one of these exists.

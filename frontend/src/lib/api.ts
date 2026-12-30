@@ -155,6 +155,17 @@ export type DeskDeployRow = { id: string; project_id: string; folder: string; co
   changed?: boolean }
 export type DeployConfirm = { folder: string; command: string; beta_url: string; parts: string[] }
 export type DeskHunt = { part: string; last_at: number; result: string }
+export type DeskHuntStatus = {
+  state: 'running' | 'ready' | 'capped' | 'resting' | 'retry_wait' | 'blocked' | 'off'
+  reason: string
+  part?: string
+  open_found?: number | null
+  max_open_found?: number
+  next_at?: number | null
+  area?: string
+  areas_done?: number
+  areas_total?: number
+}
 // What the issue desk saw and does for a project (GET /api/projects/{id}/desk): per repository its
 // last pass over GitHub — null until the first one since the server started — and the issues it holds.
 export type DeskIssue = {
@@ -1227,8 +1238,11 @@ export const api = {
   async getDesk(projectId: string): Promise<DeskView> {
     return (await apiFetch(`${API}/api/projects/${projectId}/desk`)).json()
   },
-  async getHunts(slug: string): Promise<{ ok: boolean; hunts?: DeskHunt[] }> {
+  async getHunts(slug: string): Promise<{ ok: boolean; hunts?: DeskHunt[]; status?: DeskHuntStatus | null }> {
     return (await apiFetch(`${API}/api/github/repos/${slug}/hunts`)).json()
+  },
+  async triggerHunt(slug: string): Promise<{ ok: boolean; queued?: boolean; busy?: boolean; status?: DeskHuntStatus | null; error?: string }> {
+    return (await apiFetch(`${API}/api/github/repos/${slug}/hunts/now`, { method: 'POST' })).json()
   },
   async setDeskContainers(projectId: string, allowed: boolean) {
     await apiFetch(`${API}/api/projects/${projectId}`, json('PATCH', { desk_start_containers: allowed }))

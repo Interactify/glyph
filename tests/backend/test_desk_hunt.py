@@ -92,7 +92,8 @@ async def test_filed_issue_enters_the_desk(env):
     await run(env)
     n = env.gh.created_issues[0]["number"]
     assert await env.db.get_desk_issue("o__r", n) is not None
-    assert (await kinds(env))[1] == "investigate"
+    # Own glyph:found issues in Autopilot/Fix mode skip redundant investigation and go straight to fixing.
+    assert (await kinds(env))[1] == "fix"
 
 
 async def test_hunt_only_when_idle(env):
@@ -296,6 +297,43 @@ async def test_transient_hunt_error_retries_after_retry_cooldown(env):
     await env.db.put_desk_hunt("o__r", "api", NOW - 3700, "the hunt hit an error")
     await run(env)
     assert await kinds(env) == ["hunt"]
+
+
+async def test_hunt_rotates_focus_areas_and_sweeps_before_resting(env, tmp_path):
+    async def multi_area_checkout(mgr, repo, branch, *, home, sub=""):
+        p = tmp_path / "copy-areas"
+        (p / "src" / "auth").mkdir(parents=True, exist_ok=True)
+        (p / "src" / "billing").mkdir(parents=True, exist_ok=True)
+        (p / "src" / "auth" / "login.py").write_text("x = 1\n")
+        (p / "src" / "billing" / "pay.py").write_text("y = 2\n")
+        return str(p), "head1"
+
+    env.desk.checkout = multi_area_checkout
+    env.engine.reports["hunt"] = {"purpose": "API.", "summary": "Clean.", "findings": []}
+
+    # First pass audits src/auth and finds nothing — since src/billing is still unhunted, next tick sweeps it immediately.
+    await run(env)
+    assert "Focus this pass primarily on `src/auth`" in env.engine.runs[0][2]
+    assert "up to 3 independent, concrete bugs" in env.engine.runs[0][2]
+
+    await run(env)
+    assert len(env.engine.runs) == 2
+    assert "Focus this pass primarily on `src/billing`" in env.engine.runs[1][2]
+    assert "Recently audited areas: `src/auth`" in env.engine.runs[1][2]
+
+    # Once every area in the sweep is covered and came back clean, it rests for 24h.
+    await run(env)
+    assert len(env.engine.runs) == 2
+    repo = await env.db.get_github_repo("o__r")
+    st = await env.desk.hunt.describe("o__r", repo, "api")
+    assert st["state"] == "resting" and st["areas_done"] == 2 and st["areas_total"] == 2
+
+    # "Hunt now" bypasses the 24h rest and starts immediately on the next tick.
+    env.desk.hunt.request_now("o__r")
+    st_ready = await env.desk.hunt.describe("o__r", repo, "api")
+    assert st_ready["state"] == "ready"
+    await run(env)
+    assert len(env.engine.runs) == 3
 
 
 async def test_report_hunt_asks_to_rewrite_glyph_mentions():
