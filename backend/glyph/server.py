@@ -73,6 +73,7 @@ from glyph.tools.search import SearchTool
 from glyph.tools.shell import ShellTool
 
 DEFAULT_PROJECT = "default"
+_SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 hub = None  # set below after Hub is defined
 engine = None
@@ -2327,6 +2328,8 @@ async def patch_session(session_id: str, body: SessionPatch):
 
 @app.delete("/api/sessions/{session_id}")
 async def delete_session(session_id: str):
+    if not _SESSION_ID_RE.fullmatch(session_id or ""):
+        return JSONResponse({"error": "Invalid session ID"}, status_code=400)
     await app.state.engine.remove(session_id)  # drop it from the live queue if pending
     # ...and any standing "pause after this task" for it. A request for a session that no longer
     # exists can never be honoured or cancelled, and it would sit in every queue snapshot.
