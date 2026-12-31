@@ -114,6 +114,38 @@ async def test_plan_tool_supports_rolling_wave_updates_and_discovered_tasks(tmp_
     assert len(broadcasts) == 5
 
 
+async def test_adding_unfinished_task_reopens_completed_milestone(tmp_path):
+    tool = PlanTool()
+    tool.session_id = "s-reopen"
+    tool.plan_base = str(tmp_path)
+
+    await tool.run(PlanArgs(
+        action="set",
+        goal="Complete the discovered work.",
+        milestones=[PlanMilestoneInput(id="m1", title="First milestone")],
+    ))
+    await tool.run(PlanArgs(action="update_milestone", milestone_id="m1", status="done"))
+
+    result = await tool.run(PlanArgs(
+        action="update_task",
+        milestone_id="m1",
+        task_id="t2",
+        title="Newly discovered work",
+    ))
+
+    assert result["ok"] is True
+    milestone = result["plan"]["milestones"][0]
+    assert milestone["tasks"][0]["status"] == "todo"
+    assert milestone["status"] != "done"
+    assert result["plan"]["stats"]["all_done"] is False
+    assert result["plan"]["stats"]["active_milestone_id"] == "m1"
+
+    saved = LivingPlanStore(str(tmp_path)).load("s-reopen")
+    assert saved is not None
+    assert saved.milestones[0].status != "done"
+    assert plan_stats(saved)["all_done"] is False
+
+
 async def test_engine_plan_mode_and_build_mode_wire_living_plan_cleanly(db, tmp_path):
     work = tmp_path / "empty-game"
     work.mkdir()
