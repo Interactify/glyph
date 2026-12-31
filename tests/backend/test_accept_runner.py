@@ -104,6 +104,19 @@ async def test_file_exists_and_contains(tmp_path):
     assert [r["passed"] for r in out["results"]] == [True, False, True]
 
 
+async def test_file_contains_binary_file_returns_failed_check(tmp_path):
+    (tmp_path / "image.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\xff")
+    (tmp_path / "index.html").write_text("<h1>Mina</h1>", encoding="utf-8")
+    out = await run_checks(
+        [{"type": "file_contains", "path": "image.png", "text": "Mina"},
+         {"type": "file_contains", "path": "index.html", "text": "Mina"}],
+        str(tmp_path), run_command=_noop_cmd, http_get=_noop_http)
+    assert out["ran"] == 2 and out["ok"] is False
+    assert out["results"][0]["passed"] is False
+    assert "could not read image.png" in out["results"][0]["output"]
+    assert out["results"][1]["passed"] is True
+
+
 async def test_http_ok(tmp_path):
     async def http(url): return None if "down" in url else 200
     out = await run_checks(
