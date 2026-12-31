@@ -61,12 +61,17 @@ class PlanRunTool(Tool):
     def __init__(self):
         self.db = self.session_id = self.fallback_dir = None
         self.run_plan = None
+        self.messages_provider = None     # async () -> the person's own messages in this session
 
     async def run(self, args: PlanRunArgs) -> dict:
         if self.run_plan is None or not self.session_id:
             return _NA
         if not (args.quote or "").strip():
             return {"ok": False, "error": "quote the person's words that asked to run the plan"}
+        messages = await self.messages_provider() if self.messages_provider else []
+        if not any(args.quote in message for message in messages):
+            return {"ok": False, "error": "quote the person's words that asked to run the plan — "
+                                          "exactly as they wrote them in this conversation"}
         res = await self.run_plan(args.quote)
         if res.get("blocked"):
             msgs = [p.get("message", "") for p in (res.get("review") or {}).get("problems", [])]
