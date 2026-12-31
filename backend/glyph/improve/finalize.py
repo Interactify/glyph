@@ -99,6 +99,29 @@ async def _put_the_user_back(db, session, src: dict, working_dir: str, run_comma
     return await _give_work_back(db, session, src, working_dir, run_command)
 
 
+def _save_finalized_proposal(store, proposal, *, expected_status: str,
+                             original_source: dict | None = None,
+                             source: dict | None = None, drop: tuple[str, ...] = ()) -> bool:
+    """Apply a verdict to one proposal without reviving a decision made during the run.
+
+    The gate has awaited, so the list loaded at the start of ``finalize_fix`` may be stale.  Re-read
+    the ledger and write through ``update`` rather than saving that list.  Only source keys changed
+    by this run are sent; unrelated keys added by another writer stay intact.  A status change (in
+    particular a dismissal) also means the run no longer owns the proposal's state.
+    """
+    current = next((p for p in store.load() if p.id == proposal.id), None)
+    if (current is None or current.status != expected_status
+            or current.status == "dismissed" or expected_status == "dismissed"):
+        return False
+    if source is None:
+        before = original_source or {}
+        after = proposal.source or {}
+        source = {k: v for k, v in after.items() if k not in before or before[k] != v}
+        drop = tuple(k for k in before if k not in after)
+    store.update(proposal.id, status=proposal.status, source=source, drop=drop)
+    return True
+
+
 async def finalize_fix(db, session_id: str, working_dir: str, *, run_command,
                        engine=None, max_attempts: int = DEFAULT_MAX_ATTEMPTS) -> dict | None:
     proposal_id = await db.get_session_proposal(session_id)
@@ -118,6 +141,8 @@ async def finalize_fix(db, session_id: str, working_dir: str, *, run_command,
     proposal = next((p for p in proposals if p.id == proposal_id), None)
     if proposal is None:
         return None
+    original_status = proposal.status
+    original_source = dict(proposal.source or {})
     src = proposal.source or {}
     base_ref = src.get("base_ref")                  # captured pre-fix HEAD (multi-commit safe)
     if not base_ref:
@@ -130,10 +155,13 @@ async def finalize_fix(db, session_id: str, working_dir: str, *, run_command,
         # both before the run, and an exit that hands the proposal to a person while their edit sits
         # in a stash nobody named is the failure this whole path exists to avoid.
         src = await _put_the_user_back(db, session, src, working_dir, run_command)
-        store.update(proposal.id, status="needs_manual", source={
-            "manual_reason": "the baseline commit this fix started from was not recorded, so I can't "
-                             "tell what it changed — re-run the fix to get a clean baseline",
-            **({"set_aside_error": src["set_aside_error"]} if src.get("set_aside_error") else {})},
+        proposal.status = "needs_manual"
+        _save_finalized_proposal(
+            store, proposal, expected_status=original_status,
+            source={
+                "manual_reason": "the baseline commit this fix started from was not recorded, so I can't "
+                                 "tell what it changed — re-run the fix to get a clean baseline",
+                **({"set_aside_error": src["set_aside_error"]} if src.get("set_aside_error") else {})},
             drop=() if "set_aside" in src else ("set_aside",))
         return {"passed": False, "reason": "no baseline to compare against",
                 "checks": {}, "failures": {}, "diff_stat": "", "needs_manual": True}
@@ -180,7 +208,8 @@ async def finalize_fix(db, session_id: str, working_dir: str, *, run_command,
                                f"this fix also changed {where}, which it was not about — check "
                                f"{where} before doing anything with this branch")}
         proposal.status = "needs_manual"
-        store.save(proposals)
+        _save_finalized_proposal(store, proposal, expected_status=original_status,
+                                 original_source=original_source)
         return {**result, "passed": False, "needs_manual": True, "touched_siblings": moved,
                 "reason": f"the fix also changed {where}, which it was not about"}
 
@@ -196,7 +225,8 @@ async def finalize_fix(db, session_id: str, working_dir: str, *, run_command,
                                "summary": await _last_assistant_summary(db, session_id),
                                "last_gate": _gate_summary(result)}
         proposal.status = "delivered"
-        store.save(proposals)
+        _save_finalized_proposal(store, proposal, expected_status=original_status,
+                                 original_source=original_source)
         return result
 
     # A dependency vuln whose finding is STILL present after the fix usually can't be resolved with a
@@ -218,7 +248,8 @@ async def finalize_fix(db, session_id: str, working_dir: str, *, run_command,
                            "manual_reason": "the vulnerability persists after the fix — it likely needs a "
                                             "major version upgrade you should review by hand"}
         proposal.status = "needs_manual"
-        store.save(proposals)
+        _save_finalized_proposal(store, proposal, expected_status=original_status,
+                                 original_source=original_source)
         return {**result, "needs_manual": True}
 
     # Gate failed → bounded self-repair: re-dispatch the same proposal with the failure fed back, up to
@@ -228,7 +259,11 @@ async def finalize_fix(db, session_id: str, working_dir: str, *, run_command,
         proposal.source = {**src, "fix_branch": fix_branch, "attempts": attempts + 1,
                            "repair_feedback": _repair_feedback(result)}
         proposal.status = "proposed"                 # re-open so dispatch_fix_run will pick it up
-        store.save(proposals)                        # persist BEFORE re-dispatch (which re-reads the store)
+        # Persist BEFORE re-dispatch (which re-reads the store), but do not resurrect a proposal
+        # the user dismissed while this gate was running.
+        if not _save_finalized_proposal(store, proposal, expected_status=original_status,
+                                        original_source=original_source):
+            return result
         from glyph.improve.dispatch import dispatch_fix_run
         # Carry "nobody is watching" across the retry. Without it the second attempt of an autopilot
         # fix is the one that stops to ask, and the shift halts on the repair rather than the fix.
@@ -239,13 +274,10 @@ async def finalize_fix(db, session_id: str, working_dir: str, *, run_command,
         if redispatch.get("ok"):
             return {**result, "self_repair": True, "attempt": attempts + 1}
         # re-dispatch refused (e.g. dirty tree / lost test net) → give up cleanly
-        fresh = store.load()
-        for p in fresh:
-            if p.id == proposal_id:
-                p.status = "failed"
-                p.source = {**{k: v for k, v in p.source.items() if k != "repair_feedback"},
-                            "last_gate": _gate_summary(result)}
-        store.save(fresh)
+        proposal.status = "failed"
+        _save_finalized_proposal(store, proposal, expected_status="proposed",
+                                 source={"last_gate": _gate_summary(result)},
+                                 drop=("repair_feedback",))
         return {**result, "self_repair": False}
 
     # no retries left (or no engine) → terminal failure. Persist WHY (last_gate) so the user can read
@@ -253,7 +285,8 @@ async def finalize_fix(db, session_id: str, working_dir: str, *, run_command,
     proposal.source = {**{k: v for k, v in {**src, "fix_branch": fix_branch}.items() if k != "repair_feedback"},
                        "last_gate": _gate_summary(result)}
     proposal.status = "failed"
-    store.save(proposals)
+    _save_finalized_proposal(store, proposal, expected_status=original_status,
+                             original_source=original_source)
     return result
 
 
