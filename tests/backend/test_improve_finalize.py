@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from glyph.knowledge.improve import Proposal, ProposalStore
@@ -469,3 +471,46 @@ async def test_a_fix_that_stayed_in_its_own_repository_is_delivered(tmp_path, mo
                              max_attempts=2)
     assert res["passed"] is True
     assert ProposalStore(str(pdir)).load()[0].status == "delivered"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dismissed_id", ["p1", "p2"])
+@pytest.mark.parametrize("passed", [True, False])
+async def test_finalize_preserves_dismissals_that_land_while_the_gate_runs(
+        tmp_path, monkeypatch, dismissed_id, passed):
+    """The gate snapshot must not write old statuses back over a user's decision."""
+    pdir = tmp_path / "app"
+    pdir.mkdir()
+    store = ProposalStore(str(pdir))
+    _seed(str(pdir))
+    other = Proposal(
+        id="p2", category="bugfix", area="b.py", title="other", rationale="r",
+        planned_change="c", tier="verifiable", source={"base_ref": "def456"},
+        est_risk="low", status="proposed")
+    store.save([*store.load(), other])
+
+    import glyph.improve.finalize as f
+    monkeypatch.setattr(f, "project_dir", lambda pid: str(pdir))
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_eval(wd, prop, **kw):
+        started.set()
+        await release.wait()
+        return {"passed": passed, "reason": "accepted" if passed else "gate failed",
+                "checks": {}, "diff_stat": ""}
+
+    monkeypatch.setattr(f, "evaluate_fix", slow_eval)
+    running = asyncio.create_task(finalize_fix(
+        FakeDB("p1", "p1"), "s1", str(tmp_path / "code"), run_command=None))
+    await started.wait()
+    store.update(dismissed_id, status="dismissed", dismissed_reason="keep dismissed")
+    release.set()
+    await running
+
+    loaded = {p.id: p for p in store.load()}
+    assert loaded[dismissed_id].status == "dismissed"
+    assert loaded[dismissed_id].dismissed_reason == "keep dismissed"
+    other_id = "p2" if dismissed_id == "p1" else "p1"
+    assert loaded[other_id].status == (
+        "proposed" if dismissed_id == "p1" else ("delivered" if passed else "failed"))
