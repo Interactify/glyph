@@ -266,6 +266,19 @@ async def test_a_later_page_is_cached_apart_from_the_first():
     assert [c[2] for c in a.calls] == [1, 2]
 
 
+async def test_cache_distinguishes_requested_result_counts():
+    provider = _Fake("browser", [_hit(i) for i in range(8)])
+    tool = SearchTool(providers=[provider])
+    tool.cache = {}
+
+    eight = await tool.run(SearchArgs(query="q", max_results=8))
+    two = await tool.run(SearchArgs(query="q", max_results=2))
+
+    assert len(eight["results"]) == 8
+    assert len(two["results"]) == 2
+    assert [c[1] for c in provider.calls] == [8, 2]
+
+
 async def test_an_empty_later_page_is_not_broadened():
     a = _Fake("browser", [])
     await SearchTool(providers=[a]).run(SearchArgs(query='"exact phrase" AND more', page=2))
