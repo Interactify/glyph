@@ -8884,8 +8884,9 @@ class SettingsBody(BaseModel):
     # None = a client older than image/video: the stored value is kept.
     image_gen_enabled: bool | None = None
     video_gen_enabled: bool | None = None
-    godot_backend: Literal["both", "fennara", "cli"] = "both"
-    godot_editor_autorestart: bool = True
+    # None = a client older than these fields: keep the stored values.
+    godot_backend: Literal["both", "fennara", "cli"] | None = None
+    godot_editor_autorestart: bool | None = None
     workspace: str = ""
     model_routing: bool = True
     self_improve: bool = True
