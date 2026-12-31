@@ -9709,6 +9709,7 @@ async def project_desk(project_id: str):
     last run (`app`) and why a stopped issue stopped — the environment's trouble is shown here, never
     in the issue. The pass and `app` are memory only: after a restart a repository reads "not checked
     yet" until the next pass."""
+    from glyph.github.desk_fix import braked
     db = app.state.db
     desk = getattr(app.state, "issue_desk", None)
     passes = getattr(desk, "passes", {}) if desk is not None else {}
@@ -9725,7 +9726,7 @@ async def project_desk(project_id: str):
                    # Why the desk is not moving it on (stopped, a deploy that waits, shipped untested):
                    # Glyph's business, so it is shown here and never written in the issue (30/11).
                    "stopped_why": (r.get("stopped_why") or "")
-                   if r["state"] in ("stopped", "deploy-wait", "revert-wait", "shipped") else "",
+                   if r["state"] in ("stopped", "deploy-wait", "revert-wait", "shipped", "proposed") else "",
                    "url": f"{base}/issues/{r['number']}"}
                   for r in await db.list_desk_issues(slug) if r["state"] not in ("seen", "closed")]
         skipped = [{"number": n, "title": titles.get(n, ""), "reason": why, "url": f"{base}/issues/{n}"}
@@ -9735,6 +9736,7 @@ async def project_desk(project_id: str):
                       "branch": repo.get("desk_branch") or "", "checked_at": seen.get("checked_at"),
                       "ok": seen.get("ok"), "error": seen.get("error") or "", "seen": seen.get("seen") or 0,
                       "issues": issues, "skipped": skipped,
+                      "braked": braked(repo),
                       "app": (getattr(desk, "apps", {}) if desk is not None else {}).get(slug)})
     poll = getattr(desk, "poll_seconds", None) or LLM_SETTINGS.get("github_poll_seconds", 300)
     proj = await db.get_project(project_id) or {}
@@ -9836,6 +9838,9 @@ async def trigger_repo_hunt(slug: str):
         return JSONResponse({"ok": False, "error": "no such repository"}, status_code=404)
     if repo.get("desk_mode") != "fix" or not repo.get("desk_hunt"):
         return JSONResponse({"ok": False, "error": "enable Autopilot on this repository first"}, status_code=400)
+    from glyph.github.desk_fix import braked
+    if braked(repo):
+        return {"ok": False, "error": f"{braked(repo)} fixes in a row did not pass — let Glyph go on first"}
     if not (repo.get("desk_branch") or "").strip():
         return JSONResponse({"ok": False, "error": "pick the branch Glyph works on first"}, status_code=400)
     desk = getattr(app.state, "issue_desk", None)
@@ -10163,10 +10168,12 @@ class NetworkBody(BaseModel):
 @app.put("/api/auth/network")
 async def set_network(body: NetworkBody, request: Request):
     from glyph.auth import peer_is_loopback
-    from glyph.phone.proxied import is_proxied
-    if ((body.enabled and LLM_SETTINGS["network_access"] or is_proxied(request.scope))
-            and not peer_is_loopback(request)):
-        return JSONResponse({"ok": False, "error": "can only be changed locally"}, status_code=403)
+    # This route is exempt from the general auth middleware so local users can change the setting.
+    # Both enabling and disabling require a local peer or a valid session; otherwise a LAN caller
+    # could disable authentication and then use the still-bound listener without a login.
+    if not peer_is_loopback(request) and not _valid_session(request.cookies.get("glyph_session")):
+        return JSONResponse({"ok": False, "error": "can only be changed locally or with an authenticated session"},
+                            status_code=403)
     if body.enabled and not (LLM_SETTINGS["auth_username"] and LLM_SETTINGS["auth_password_hash"]):
         return JSONResponse({"ok": False, "error": "set username and password first"}, status_code=400)
     LLM_SETTINGS["network_access"] = bool(body.enabled)

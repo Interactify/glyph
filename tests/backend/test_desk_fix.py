@@ -7,11 +7,13 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 import pytest_asyncio
 
 from glyph.github.desk import IssueDesk
 from glyph.github.desk_policy import DiffStats, Proof
 from glyph.github.desk_report import parse_marker, render_status
+from glyph.github.desk_suite import SuiteResult
 from glyph.persistence.db import Database
 from tests.backend.desk_fakes import NOW, FakeEngine, FakeGH, fake_app
 
@@ -42,7 +44,7 @@ async def env(tmp_path):
                      lambda: gh, home=str(tmp_path / "home"), start_app=fake_app, checkout=checkout,
                      clock=lambda: NOW, poll_session_s=0)
     outcome = SimpleNamespace(sha="fix1", stats=DiffStats(files=["src/a.js", "tests/a.test.js"], lines=20),
-                              proof=_proof(), still=True)
+                              proof=_proof(), suite=SuiteResult())
 
     async def commit(path, message, *, author, files=None):
         return outcome.sha
@@ -53,9 +55,9 @@ async def env(tmp_path):
     async def prove(path, base, head, check, *, run=None):
         return outcome.proof
 
-    async def still(path, base, head, *, run=None):
-        return outcome.still
-    desk.fix.commit, desk.fix.stats, desk.fix.prove_fn, desk.fix.still = commit, stats, prove, still
+    async def suite(path, base, head, *, run=None):
+        return outcome.suite
+    desk.fix.commit, desk.fix.stats, desk.fix.prove_fn, desk.fix.suite = commit, stats, prove, suite
     tested = []
 
     async def on_track1(mgr, repo, row, instance, **kw):
@@ -129,12 +131,29 @@ async def test_the_investigation_on_fix_on_beta_is_told_not_to_ask(env):
 
 
 async def test_a_fix_that_breaks_a_passing_check_goes_back_to_the_worker(env):
-    env.outcome.still = False
+    env.outcome.suite = SuiteResult(broken="`pytest` fails with the fix: tests/a.py::test_x")
     env.gh.add_issue(1)
     await run(env, 2)
     row = await env.db.get_desk_issue("o__r", 1)
     assert row["state"] == "queued-fix" and "fails with the fix" in row["reason"]
     assert env.gh.pushes == []                            # nothing proposed, nothing pushed
+
+
+async def test_a_fix_whose_suite_gave_no_result_is_never_merged_by_glyph(env):
+    """Not tested is not passed (31/12): the Tester still looks, then a person merges the PR."""
+    real_tester(env)
+    env.outcome.suite = SuiteResult(untested="`pytest` timed out after 1200s")
+    env.gh.add_issue(1)
+    await run(env, 2)
+    assert await run_kinds(env) == ["investigate", "fix", "test_pr"]
+    assert not any(c[0] == "merge" for c in env.gh.calls)
+    row = await env.db.get_desk_issue("o__r", 1)
+    assert row["state"] == "proposed" and row["pr_number"] and "timed out after 1200s" in row["stopped_why"]
+    assert "a person merges" in status_body(env) and "timed out" not in status_body(env)
+    body = env.gh.prs[row["pr_number"]]["body"]
+    assert "Tested before this PR was opened" not in body and "complete test suite" in body
+    await run(env, 2)                                     # and it stays there: no second fix, no merge
+    assert await state(env) == "proposed" and not any(c[0] == "merge" for c in env.gh.calls)
 
 
 async def test_no_proof_is_not_a_wait_the_tester_judges(env):
@@ -252,7 +271,7 @@ async def test_the_claim_label_comes_off_at_every_end(env):
     await run(env, 2)
     assert await state(env) == "shipped"
     assert "glyph:investigating" not in env.gh.labels[1] and "glyph:fixing" not in env.gh.labels[1]
-    env.outcome.still = False
+    env.outcome.suite = SuiteResult(broken="`pytest` fails with the fix: tests/a.py::test_x")
     env.gh.add_issue(2, created="2026-11-09")
     await run(env, 2)
     assert await state(env, 2) == "queued-fix" and "glyph:investigating" not in env.gh.labels[2]
@@ -421,6 +440,17 @@ async def test_default_branch_is_prs_only(env):
     assert len(prs) == 1                                         # and no release PR
 
 
+async def test_an_untested_fix_on_the_default_branch_says_so_in_the_tab(env):
+    real_tester(env)
+    await env.db.set_desk("o__r", mode="fix", scope="all", branch="main", project_id="p1")
+    env.outcome.suite = SuiteResult(untested="`pytest` did not finish in 1200s")
+    env.gh.add_issue(1)
+    await run(env, 2)
+    row = await env.db.get_desk_issue("o__r", 1)
+    assert row["state"] == "proposed" and "did not finish" in row["stopped_why"]
+    assert "A tested fix" not in status_body(env)
+
+
 async def test_unmergeable_pr_is_left_for_a_person(env):
     real_tester(env)
     env.gh.merge_fails = True
@@ -478,3 +508,82 @@ async def test_unproven_fix_warns_local_tester(env):
     await run(env, 2)
     test_text = next(t for _sid, _p, t in env.engine.runs if t.startswith("Test Glyph's fix"))
     assert "Automated fail-before/pass-after proof did not confirm" in test_text
+
+
+# ---- what the two models are told (31/12) --------------------------------------------------------
+
+def test_the_worker_is_told_to_look_past_the_example():
+    from glyph.github.desk_fix import fix_directive
+    text = fix_directive({"number": 1}, [], branch="beta", found="", tester="", app_url="", app_reason="", checks=[])
+    assert "same mistake" in text and "every caller" in text and "existing helper" in text
+
+
+@pytest.mark.parametrize("where", ["locally", "on beta"])
+def test_the_tester_is_told_to_try_to_break_the_fix(where):
+    from glyph.github.desk_test import test_directive as directive
+    text = directive({"number": 1}, where=where, found="", diff="", app_url="", app_reason="", checks=[])
+    assert ("try to break the fix" in text) is (where == "locally")
+
+
+# ---- the emergency brake: fixes given up in a row ---------------------------------------------------
+async def _queue_fix(env, n):
+    env.gh.add_issue(n)
+    await env.db.put_desk_issue("o__r", n, state="queued-fix")
+
+
+async def _give_up(env, n):
+    """Issue `n` ends as a fix that failed its last round."""
+    from glyph.github.desk_fix import MAX_FIX_ROUNDS
+    await env.db.put_desk_issue("o__r", n, state="testing", fix_round=MAX_FIX_ROUNDS)
+    repo, row = await env.db.get_github_repo("o__r"), await env.db.get_desk_issue("o__r", n)
+    await env.desk.tester.failed_round(env.gh, repo, row, "me", what="still broken", where="locally")
+
+
+async def test_three_given_up_fixes_in_a_row_stop_new_fixes_and_hunts(env):
+    from glyph.github.desk_fix import BRAKE_AFTER
+    await env.db.set_desk("o__r", mode="fix", scope="all", branch="beta", project_id="p1", hunt=True)
+    hunted = []
+
+    async def next_hunt(mgr, repos):
+        hunted.append([r["slug"] for r in repos])
+    env.desk.hunt.next = next_hunt
+    for n in range(1, BRAKE_AFTER + 1):
+        env.gh.add_issue(n)
+        await _give_up(env, n)
+    await _queue_fix(env, 9)
+    await run(env, 2)
+    assert await state(env, 9) == "queued-fix" and not env.engine.runs      # it waits, nothing is lost
+    assert hunted and all(slugs == [] for slugs in hunted)
+    assert "9" not in str(env.gh.comments.get(9) or "")                    # and the issue is told nothing
+
+
+async def test_choosing_the_setting_again_releases_the_brake(env):
+    for n in (1, 2, 3):
+        env.gh.add_issue(n)
+        await _give_up(env, n)
+    await env.db.set_desk("o__r", mode="fix", scope="all", branch="beta", project_id="p1")
+    await _queue_fix(env, 9)
+    await run(env)
+    assert await run_kinds(env) == ["fix"]
+
+
+async def test_a_fix_that_makes_it_starts_the_count_again(env):
+    for n in (1, 2):
+        env.gh.add_issue(n)
+        await _give_up(env, n)
+    real_tester(env)
+    await _queue_fix(env, 5)
+    await run(env)
+    assert await state(env, 5) in ("shipped", "closed")
+    assert (await env.db.get_github_repo("o__r"))["desk_failures"] == 0
+
+
+async def test_a_fix_nobody_could_test_leaves_the_count_alone(env):
+    env.gh.add_issue(1)
+    await _give_up(env, 1)
+    real_tester(env)
+    env.outcome.suite = SuiteResult(untested="no result")
+    await _queue_fix(env, 5)
+    await run(env)
+    assert await state(env, 5) == "proposed"
+    assert (await env.db.get_github_repo("o__r"))["desk_failures"] == 1

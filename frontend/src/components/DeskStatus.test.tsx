@@ -146,4 +146,30 @@ describe('DeskStatus — never live-looking over stale data', () => {
     expect(await screen.findByText(/: not deployed: api is ahead · PR #8$/)).toBeInTheDocument()
     expect(screen.queryByText(/what the Tester found/)).toBeNull()   // a Tester finding is not a wait reason
   })
+  it('a fix nobody could test says a person merges it, and why', async () => {
+    ;(api.getDesk as any).mockResolvedValue(view([repo({ issues: [{ number: 2, title: 'Assets', state: 'proposed',
+      since: null, session_id: '', pr_number: 8, reason: '', stopped_why: 'the full test suite gave no result',
+      url: 'https://github.com/o/r/issues/2' }] })]))
+    render(<DeskStatus projectId="p1" />)
+    expect(await screen.findByText('a fix is ready — a person merges it: the full test suite gave no result · PR #8')).toBeInTheDocument()
+  })
+
+  it('the brake is said here, and one click lets Glyph go on with the same setting', async () => {
+    ;(api.getDesk as any).mockResolvedValueOnce(view([repo({ hunt: true, braked: 3 })])).mockResolvedValue(view([repo({ hunt: true, braked: 0 })]))
+    ;(api.setDesk as any).mockResolvedValue({ ok: true })
+    render(<DeskStatus projectId="p1" />)
+    expect(await screen.findByText(/3 fixes in a row did not pass/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Let Glyph go on' }))
+    await waitFor(() => expect(api.setDesk).toHaveBeenCalledWith('example__acme-api',
+      { mode: 'autopilot', scope: 'all', branch: 'beta', project_id: 'p1' }))
+    await waitFor(() => expect(screen.queryByText(/3 fixes in a row/)).toBeNull())
+  })
+
+  it('a click that did not go through is said', async () => {
+    ;(api.getDesk as any).mockResolvedValue(view([repo({ braked: 3 })]))
+    ;(api.setDesk as any).mockResolvedValue({ ok: false, error: 'bad desk setting' })
+    render(<DeskStatus projectId="p1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Let Glyph go on' }))
+    expect(await screen.findByText(/bad desk setting/)).toBeInTheDocument()
+  })
 })

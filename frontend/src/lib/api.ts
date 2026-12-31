@@ -180,6 +180,8 @@ export type DeskRepoView = {
   slug: string; mode: DeskMode; hunt?: boolean; scope: 'all' | 'new'; branch: string; checked_at: number | null
   ok: boolean | null; error: string; seen: number; issues: DeskIssue[]; skipped: DeskSkip[]
   app?: DeskApp | null
+  /** Fixes given up in a row, once enough of them made Glyph stop starting new ones; else 0. */
+  braked?: number
 }
 // How the app came up for the desk's last run of a repository (memory only on the server).
 export type DeskApp = { at: number; url: string; why: string; containers_down?: string[] }

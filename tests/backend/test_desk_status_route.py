@@ -82,6 +82,7 @@ def test_the_environment_and_a_stop_reason_are_shown_here_and_the_setting_saves(
         await _setup(db)
         await db.put_desk_issue("o__api", 6, state="stopped", stopped_why="the app would not start")
         await db.put_desk_issue("o__api", 5, stopped_why="an old stop, before it was queued again")
+        await db.put_desk_issue("o__api", 9, state="proposed", stopped_why="the full test suite gave no result")
         await db.put_desk_issue("o__api", 8, state="deploy-wait", stopped_why="not deployed: api is ahead")
     with _client(monkeypatch, tmp_path) as client:
         client.portal.call(more, server.app.state.db)
@@ -94,8 +95,29 @@ def test_the_environment_and_a_stop_reason_are_shown_here_and_the_setting_saves(
         by = {i["number"]: i for i in r["issues"]}
         assert by[6]["stopped_why"] == "the app would not start"
         assert by[5]["stopped_why"] == ""                       # a queued issue has nothing holding it
+        assert by[9]["stopped_why"] == "the full test suite gave no result"   # why a person must merge it
         assert by[8]["stopped_why"] == "not deployed: api is ahead"   # why a merged fix is not on beta
         assert client.patch("/api/projects/p1", json={"desk_start_containers": True}).json()["ok"]
         assert client.get("/api/projects/p1/desk").json()["start_containers"] is True
         proj = client.portal.call(server.app.state.db.get_project, "p1")
         assert proj["desk_start_containers"] == 1
+
+
+def test_it_says_when_the_brake_is_on_and_the_setting_releases_it(monkeypatch, tmp_path):
+    with _client(monkeypatch, tmp_path) as client:
+        db = server.app.state.db
+
+        async def three():
+            await _setup(db)
+            await db.set_desk("o__api", mode="fix", scope="all", branch="beta", project_id="p1", hunt=True)
+            for _ in range(3):
+                await db.count_desk_failure("o__api")
+        client.portal.call(three)
+
+        def braked():
+            return client.get("/api/projects/p1/desk").json()["repos"][0]["braked"]
+        assert braked() == 3
+        assert client.post("/api/github/repos/o__api/hunts/now").json()["ok"] is False
+        client.put("/api/github/repos/o__api/desk", json={"mode": "autopilot", "scope": "all", "branch": "beta",
+                                                          "project_id": "p1"})
+        assert braked() == 0

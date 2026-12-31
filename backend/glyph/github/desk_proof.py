@@ -15,6 +15,7 @@ without them every check fails on "command not found", and a failure for that re
 from __future__ import annotations
 
 import asyncio
+import glob
 import os
 import shlex
 import shutil
@@ -23,7 +24,13 @@ import tempfile
 from glyph.github.desk_policy import DiffStats, Proof, categories, is_test_file
 
 CHECK_TIMEOUT_S = int(os.environ.get("GLYPH_CHECK_TIMEOUT_S", "180"))
-_DEPENDENCY_DIRS = ("node_modules", "vendor", ".venv", "backend/.venv", "frontend/node_modules")
+_DEPENDENCY_DIRS = ("node_modules", "vendor", ".venv", "frontend/node_modules")
+
+
+def _dependency_dirs(root: str) -> list[str]:
+    """The ignored folders a scratch tree borrows — a Python project one level down has its own `.venv`."""
+    below = [os.path.relpath(p, root) for p in glob.glob(os.path.join(glob.escape(root), "*", ".venv"))]
+    return [*_DEPENDENCY_DIRS, *sorted(below)]
 
 
 #: Every git call in a Worker's copy runs with hooks and fsmonitor off: the copy holds what a model
@@ -111,7 +118,7 @@ async def _scratch(path: str, sha: str) -> str:
     rc, _o, err = await _git(path, "worktree", "add", "--detach", "--force", where, sha)
     if rc != 0:
         raise RuntimeError(f"could not make a scratch tree: {err.strip()}")
-    for dep in _DEPENDENCY_DIRS:
+    for dep in _dependency_dirs(path):
         src = os.path.join(path, dep)
         dst = os.path.join(where, dep)
         if os.path.isdir(src) and not os.path.exists(dst):
@@ -121,7 +128,7 @@ async def _scratch(path: str, sha: str) -> str:
 
 
 async def _drop_scratch(path: str, where: str) -> None:
-    for dep in _DEPENDENCY_DIRS:
+    for dep in _dependency_dirs(path):
         link = os.path.join(where, dep)
         if os.path.islink(link):
             os.unlink(link)
@@ -164,19 +171,42 @@ def _all_checks(root: str, *, include_build: bool = False) -> list[dict]:
     return checks
 
 
+def venv_pytest(root: str) -> str:
+    """The repository's own pytest — its `.venv` at the root or one level down — or ""."""
+    for pattern in (".venv", "*/.venv"):
+        for exe in sorted(glob.glob(os.path.join(glob.escape(root), pattern, "bin", "pytest"))):
+            if os.path.isfile(exe):
+                return exe
+    return ""
+
+
+def _import_roots(root: str) -> list[str]:
+    """Where this tree's own Python packages live: each project folder, its `src` first."""
+    found = []
+    for marker in ("pyproject.toml", "setup.py"):
+        for f in (os.path.join(root, marker), *sorted(glob.glob(os.path.join(glob.escape(root), "*", marker)))):
+            folder = os.path.dirname(f)
+            if os.path.isfile(f) and folder not in found:
+                found += [d for d in (os.path.join(folder, "src"), folder) if os.path.isdir(d)]
+    return found
+
+
 def _resolve_check_cmd(where: str, check_name: str, cmd: str, test_files: list[str] | None = None) -> str:
-    """Use the repo's local venv pytest when present, and narrow pytest proofs to the fix's test files."""
+    """Use the repo's local venv pytest when present, and narrow pytest proofs to the fix's test files.
+
+    The tree's own code comes first on the path: a linked `.venv` holds an editable install of the
+    copy, i.e. the fix, and the branch's side would otherwise test the fix's code."""
     resolved = cmd
     if check_name == "pytest" or cmd.split()[:1] == ["pytest"]:
-        for rel in (".venv/bin/pytest", "backend/.venv/bin/pytest"):
-            candidate = os.path.join(where, rel)
-            if os.path.isfile(candidate):
-                rest = cmd[len("pytest"):] if cmd.startswith("pytest") else ""
-                resolved = shlex.quote(candidate) + rest
-                break
+        candidate = venv_pytest(where)
+        if candidate:
+            resolved = shlex.quote(candidate) + (cmd[len("pytest"):] if cmd.startswith("pytest") else "")
         py_tests = [f for f in (test_files or []) if f.endswith(".py") and os.path.isfile(os.path.join(where, f))]
         if py_tests:
             resolved = f"{resolved} {shlex.join(py_tests)}"
+        roots = _import_roots(where)
+        if roots:
+            resolved = f"PYTHONPATH={':'.join(shlex.quote(r) for r in roots)} {resolved}"
     return resolved
 
 
@@ -229,29 +259,3 @@ async def prove(path: str, base: str, head: str, check_name: str, *, run=None) -
                                                  test_files=test_files)
     return Proof(ran=before_ran and after_ran, check=check_name, failed_before=not before_ok, passed_after=after_ok,
                  detail=f"before: {before[-600:]}\nafter: {after[-600:]}")
-
-
-async def checks_still_pass_detail(path: str, base: str, head: str, *, run=None) -> tuple[bool, str]:
-    """Every repository check (including compile/build checks in the scratch worktree) that passes on
-    `base` still passes on `head` (definitions from `base`). Returns (ok, failure_detail)."""
-    changed = await changed_files(path, base, head)
-    definitions = {f: base for f in changed if "check-definition" in categories([f])}
-    for check in _all_checks(path, include_build=True):
-        ok_before, _o, _ran = await run_check(path, base, check["name"], run=run, include_build=True)
-        if not ok_before:
-            continue
-        ok_after, out_after, ran_after = await run_check(path, head, check["name"], overlay=definitions,
-                                                         run=run, include_build=True)
-        if not ok_after or not ran_after:          # a check that did not finish cannot vouch for the fix
-            tail = (out_after or "").strip()[-1200:]
-            detail = f"`{check['name']}` passed on the branch and fails with the fix."
-            if tail:
-                detail += f"\n\n{tail}"
-            return False, detail
-    return True, ""
-
-
-async def checks_still_pass(path: str, base: str, head: str, *, run=None) -> bool:
-    """Every repository check (including build checks) that passes on `base` still passes on `head`."""
-    ok, _detail = await checks_still_pass_detail(path, base, head, run=run)
-    return ok
