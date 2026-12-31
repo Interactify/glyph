@@ -208,6 +208,53 @@ async def test_a_failed_first_send_removes_its_empty_session(tmp_path, http_erro
     assert [r["id"] for r in server.sessions["p1"]] == [second_sid]
 
 
+async def _first_send_that_ends_in(tmp_path, error, accepted):
+    server = FakeServer(tmp_path)
+    original = server.handler
+    failed_once = []
+
+    def handler(request):
+        if not failed_once and request.method == "POST" and request.url.path.endswith("/tasks"):
+            failed_once.append(True)
+            if accepted:
+                original(request)
+            raise error("no answer", request=request)
+        return original(request)
+    server.handler = handler
+    with create_pipe_input() as pipe:
+        app = make_app(server, tmp_path, pt_input=pipe)
+
+        async def told():
+            await until(lambda: bool(failed_once) and "no answer" in screen_of(app).text)
+            await at_prompt(app)
+        await run_keys(app, pipe, "important\r", told, "\x15/exit\r")
+    return server, app
+
+
+async def test_a_message_the_server_may_have_taken_keeps_its_conversation(tmp_path):
+    """A late answer is not a refusal: the run may be going, and deleting its conversation loses it."""
+    server, app = await _first_send_that_ends_in(tmp_path, httpx.ReadTimeout, accepted=True)
+    assert not [p for m, p, _ in server.requests if m == "DELETE"]
+    assert [r["id"] for r in server.sessions["p1"]] == [app.session_id]
+    assert "may have" in screen_of(app).text
+
+
+def test_a_proxys_timeout_does_not_say_the_message_was_refused():
+    from glyph.cli_session.app import _never_taken
+    request = httpx.Request("POST", "http://x/tasks")
+
+    def answered(code):
+        return httpx.HTTPStatusError("x", request=request, response=httpx.Response(code, request=request))
+    assert _never_taken(answered(404)) and _never_taken(answered(500))
+    assert not _never_taken(answered(502)) and not _never_taken(answered(504))
+    assert not _never_taken(httpx.RemoteProtocolError("dropped"))
+
+
+async def test_a_message_that_never_left_takes_its_empty_conversation_along(tmp_path):
+    server, app = await _first_send_that_ends_in(tmp_path, httpx.ConnectError, accepted=False)
+    assert server.sessions["p1"] == [] and app.session_id is None
+
+
 # ---- I5: a password never becomes a message ----------------------------------------------------
 SECRET_TAIL = "er2-SECRET"
 
