@@ -8,7 +8,7 @@ text, so zero machine checks ran and the only signal left was a model verifier t
 sentence the planner actually writes."""
 import pytest
 
-from glyph.agent.accept_runner import extract_command_check
+from glyph.agent.accept_runner import extract_command_check, run_checks
 
 
 REAL = ("Run `test -f camera/camera_rig.tscn && grep -q res://camera/camera_rig.gd "
@@ -58,3 +58,26 @@ def test_a_command_that_would_change_something_is_not_run_unattended(cmd):
     exists to OBSERVE. Anything that writes, publishes or fetches is refused and the task blocks as
     before — never a false pass, only a refusal to act on it."""
     assert extract_command_check(f"Run `{cmd}` and confirm.") is None
+
+
+async def test_acceptance_write_command_is_refused_before_it_can_create_a_marker(tmp_path):
+    """An acceptance command that writes is not turned into a check and executed."""
+    marker = tmp_path / "verification-marker"
+    calls = []
+
+    async def run_command(cmd):
+        calls.append(cmd)
+        marker.touch()  # stand in for the command's write if the runner is reached
+        return 0, ""
+
+    async def http_get(_url):
+        return None
+
+    check = extract_command_check("Run `touch verification-marker` from the project root")
+    result = await run_checks(
+        [check] if check else [], str(tmp_path), run_command=run_command, http_get=http_get)
+
+    assert calls == []
+    assert result["ran"] == 0
+    assert not marker.exists()
+    assert check is None
