@@ -971,7 +971,7 @@ async def run_checks(checks, working_dir, *, run_command, http_get):
             try:
                 ok = c.get("text", "") in (base / c.get("path", "")).read_text(encoding="utf-8")
                 out = "" if ok else f"'{c.get('text')}' not found in {c.get('path')}"
-            except OSError:
+            except (OSError, UnicodeDecodeError):
                 ok, out = False, f"could not read {c.get('path')}"
             results.append({"type": "file_contains", "name": name, "passed": ok, "path": c.get("path", ""), "output": out})
         elif t == "http_ok":
