@@ -97,7 +97,77 @@ async def prepare_dependencies(path: str, *, run=None) -> str:
             notes.append(f"`{attempt}` failed ({failure_line(output)[:200]}) — checks may fail for that "
                          "reason, not the issue's")
             break
+    notes += await _prepare_python(path, run)
     return "; ".join(notes)
+
+
+def _python_project(path: str) -> str:
+    """The folder whose environment this repository's pytest needs, or "" — only where there are
+    Python tests: a stray requirements.txt in another kind of project installs nothing."""
+    from glyph.agent.accept_runner import detect_project_checks
+    if not any((c.get("name") or "").startswith("pytest") for c in detect_project_checks(path)):
+        return ""
+    below = sorted(os.path.join(path, d) for d in os.listdir(path)
+                   if not d.startswith(".") and d not in ("node_modules", "vendor") and os.path.isdir(os.path.join(path, d)))
+    for folder in (path, *below):
+        if any(os.path.isfile(os.path.join(folder, f)) for f in ("pyproject.toml", "requirements.txt")):
+            return folder
+    return ""
+
+
+def _python_wants(folder: str) -> list[str]:
+    """pip's arguments: the project with whichever of its extras and groups bring pytest, its
+    requirements files, and pytest itself."""
+    import tomllib
+    args: list[str] = []
+    try:
+        with open(os.path.join(folder, "pyproject.toml"), "rb") as f:
+            data = tomllib.load(f)
+    except (OSError, ValueError):
+        data = {}
+
+    def brings_pytest(reqs) -> bool:
+        return any(isinstance(r, str) and r.lower().startswith("pytest") for r in reqs or [])
+    if data.get("project") or data.get("build-system"):
+        extras = [n for n, reqs in ((data.get("project") or {}).get("optional-dependencies") or {}).items()
+                  if brings_pytest(reqs)]
+        args += ["-e", f".[{','.join(extras)}]" if extras else "."]
+    for reqs in (data.get("dependency-groups") or {}).values():
+        if brings_pytest(reqs):
+            args += [r for r in reqs if isinstance(r, str)]
+    for f in ("requirements.txt", "requirements-dev.txt", "requirements_dev.txt", "requirements-test.txt",
+              "dev-requirements.txt"):
+        if os.path.isfile(os.path.join(folder, f)):
+            args += ["-r", f]
+    return [*args, "pytest"]
+
+
+async def _prepare_python(path: str, run) -> list[str]:
+    """An environment of the copy's own. Without one `pytest` was whichever stood first on the server's
+    PATH, and died on the repository's first import (31/12)."""
+    import asyncio
+    import shlex
+    import shutil
+    folder = _python_project(path)
+    if not folder or os.path.isdir(os.path.join(folder, ".venv")) or os.path.isdir(os.path.join(path, ".venv")):
+        return []
+    wants = shlex.join(_python_wants(folder))
+    cmd = (f"uv venv .venv && uv pip install --python .venv/bin/python {wants}" if shutil.which("uv")
+           else f"python3 -m venv .venv && .venv/bin/python -m pip install -q {wants}")
+    venv = os.path.join(folder, ".venv")
+    try:
+        async with asyncio.timeout(INSTALL_TIMEOUT_S):
+            code, output = await run(cmd, cwd=folder)
+    except TimeoutError:
+        code, output = None, f"timed out after {INSTALL_TIMEOUT_S}s"
+    if code == 0:
+        os.makedirs(venv, exist_ok=True)
+        with open(os.path.join(venv, ".gitignore"), "w", encoding="utf-8") as f:
+            f.write("*\n")                       # `clean -fd` leaves an ignored folder alone
+        return [f"a Python environment is in `{os.path.relpath(venv, path)}`"]
+    shutil.rmtree(venv, ignore_errors=True)
+    return [f"the Python environment failed to install ({failure_line(output)[:200]}) — pytest may fail for that "
+            "reason, not the issue's"]
 
 
 _NOISE = re.compile(r"complete log of this run|_logs/|^npm (?:error|ERR!)\s*$|^npm (?:error|ERR!) code\b",

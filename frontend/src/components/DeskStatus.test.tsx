@@ -146,4 +146,11 @@ describe('DeskStatus — never live-looking over stale data', () => {
     expect(await screen.findByText(/: not deployed: api is ahead · PR #8$/)).toBeInTheDocument()
     expect(screen.queryByText(/what the Tester found/)).toBeNull()   // a Tester finding is not a wait reason
   })
+  it('a fix nobody could test says a person merges it, and why', async () => {
+    ;(api.getDesk as any).mockResolvedValue(view([repo({ issues: [{ number: 2, title: 'Assets', state: 'proposed',
+      since: null, session_id: '', pr_number: 8, reason: '', stopped_why: 'the full test suite gave no result',
+      url: 'https://github.com/o/r/issues/2' }] })]))
+    render(<DeskStatus projectId="p1" />)
+    expect(await screen.findByText('a fix is ready — a person merges it: the full test suite gave no result · PR #8')).toBeInTheDocument()
+  })
 })

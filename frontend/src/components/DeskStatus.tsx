@@ -32,6 +32,7 @@ const WORDS: Record<string, string> = {
   'needs-human': 'needs a person — remove the glyph:needs-human label and comment to let Glyph go on',
   'queued-fix': 'fix queued',
   'no-change': 'nothing should change — comment on GitHub to send it back',
+  proposed: 'a fix is ready — a person merges it',
   fixing: 'fixing',
   testing: 'testing the fix',
   merging: 'merging',

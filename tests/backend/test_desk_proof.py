@@ -9,7 +9,8 @@ import json
 import subprocess
 from pathlib import Path
 
-from glyph.github.desk_proof import checks_still_pass, checks_still_pass_detail, commit_fix, diff_stats, prove
+from glyph.github.desk_proof import commit_fix, diff_stats, prove
+from glyph.github.desk_suite import regressions
 
 AUTHOR = "Glyph <glyph@example.invalid>"
 
@@ -95,13 +96,13 @@ async def test_prove_without_check_name_did_not_run(tmp_path):
     assert (await prove(str(r), base, head, "no such check", run=fake_run)).ran is False
 
 
-async def test_checks_still_pass_detects_new_failure(tmp_path):
+async def test_regressions_detects_new_failure(tmp_path):
     r, base = _repo(tmp_path)
     head = await _fix_with_test(r)
-    assert await checks_still_pass(str(r), base, head, run=fake_run) is True
+    assert not (await regressions(str(r), base, head, run=fake_run)).broken
     (r / "src" / "a.js").write_text("module.exports = 'bug again'\n")
     worse = await commit_fix(str(r), "g", author=AUTHOR)
-    assert await checks_still_pass(str(r), base, worse, run=fake_run) is False
+    assert (await regressions(str(r), base, worse, run=fake_run)).broken
 
 
 async def test_commit_fix_runs_no_hooks_or_fsmonitor(tmp_path):
@@ -189,7 +190,7 @@ async def test_a_dotfile_named_by_the_fix_keeps_its_name(tmp_path):
     assert _git(r, "diff", "--name-only", base, sha) == ".env.example"
 
 
-async def test_checks_still_pass_catches_broken_build_and_reports_detail(tmp_path):
+async def test_regressions_catches_broken_build_and_reports_detail(tmp_path):
     r, _base = _repo(tmp_path)
     (r / "package.json").write_text(json.dumps({"scripts": {"test": "node t.js", "production": "vite build"}}))
     _git(r, "add", "package.json")
@@ -205,7 +206,5 @@ async def test_checks_still_pass_catches_broken_build_and_reports_detail(tmp_pat
             return 0, "built in 1.2s"
         return 0, "PASS"
 
-    ok, detail = await checks_still_pass_detail(str(r), base, head, run=build_run)
-    assert ok is False
+    detail = (await regressions(str(r), base, head, run=build_run)).broken
     assert "`npm production`" in detail and "unexpected token" in detail
-    assert await checks_still_pass(str(r), base, head, run=build_run) is False

@@ -14,7 +14,8 @@ import subprocess
 import traceback
 
 from glyph.github.desk_checkout import DeskCheckoutError, prepare_dependencies  # noqa: F401
-from glyph.github.desk_proof import checks_still_pass, checks_still_pass_detail, commit_fix, diff_stats, prove
+from glyph.github.desk_proof import commit_fix, diff_stats, prove
+from glyph.github.desk_suite import regressions
 from glyph.github.desk_report import parse_marker, render_status
 
 MAX_FIX_ROUNDS = 3
@@ -68,7 +69,12 @@ def fix_directive(issue: dict, comments: list[dict], *, branch: str, found: str,
     thread = "\n\n".join(f"{c['author']} ({c['created_at']}):\n{c['body']}" for c in trusted)
     parts = [
         f"Fix GitHub issue #{issue.get('number')} in this repository. You are in a fresh copy of the "
-        f"`{branch}` branch. Change only what the fix needs, and only inside this copy. When the "
+        f"`{branch}` branch. Change only what the fix needs, and only inside this copy. The issue shows ONE example of "
+        "the problem: search the code for the same mistake elsewhere and fix those places too, and fix the "
+        "cause rather than adding the example to a list. Look for an existing helper that already does it "
+        "before writing your own. Before you change what a function returns, raises or accepts, read "
+        "every caller and make sure each one still works. In your summary, say what you searched for "
+        "and which callers you read. When the "
         "repository has tests, add or change a test that fails without your fix and passes with it, and "
         "name that check (`repo_check`) in your report. Use the shell and python as you need — install, "
         "run, test. Do not commit, push or open a pull request: Glyph commits, tests and merges your "
@@ -95,9 +101,9 @@ def fix_directive(issue: dict, comments: list[dict], *, branch: str, found: str,
 
 
 class FixStage:
-    def __init__(self, desk, *, commit=commit_fix, stats=diff_stats, prove_fn=prove, still=checks_still_pass):
+    def __init__(self, desk, *, commit=commit_fix, stats=diff_stats, prove_fn=prove, suite=regressions):
         self.desk = desk
-        self.commit, self.stats, self.prove_fn, self.still = commit, stats, prove_fn, still
+        self.commit, self.stats, self.prove_fn, self.suite = commit, stats, prove_fn, suite
         self.on_track1 = self.test_local
         self.origin_ok = origin_is_repo
 
@@ -223,15 +229,12 @@ class FixStage:
             # Fix on beta solves the issue without waiting for anyone (30/11). What used to make a fix
             # wait for a go — no proof, a touched category, its size — is now the Tester's to judge; a
             # check that passed on the branch and fails with the fix is a broken fix, sent back to
-            # the Worker like any failed test (TestStage.failed_round, up to MAX_FIX_ROUNDS).
-            if self.still is checks_still_pass:
-                still_ok, still_detail = await checks_still_pass_detail(path, base, sha)
-            else:
-                still_ok, still_detail = bool(await self.still(path, base, sha)), ""
-            if not still_ok:
+            # the Worker like any failed test (TestStage.failed_round, up to MAX_FIX_ROUNDS). A suite
+            # that gave no result is not a pass: the Tester looks, and a person merges (31/12).
+            suite = await self.suite(path, base, sha)
+            if suite.broken:
                 await d.db.put_desk_issue(slug, n, fix_sha=sha)
-                await d.tester.failed_round(mgr, repo, row, instance, where="locally",
-                                            what=still_detail or f"A check that passed on `{branch}` fails with the fix.")
+                await d.tester.failed_round(mgr, repo, row, instance, where="locally", what=suite.broken)
                 return
             proof = await self.prove_fn(path, base, sha, report.get("proof_check") or "")
             await d.db.put_desk_issue(slug, n, state="testing", fix_sha=sha, reason="")
@@ -241,7 +244,8 @@ class FixStage:
             await self.status(mgr, repo, row, instance, state="testing",
                               heading=f"A fix is made (round {fix_round}) and being tested",
                               lines=[report.get("summary") or "", size, proved])
-            await self.on_track1(mgr, repo, row, instance, path=path, base=base, sha=sha, report=report, proof=proof)
+            await self.on_track1(mgr, repo, row, instance, path=path, base=base, sha=sha, report=report, proof=proof,
+                                 untested=suite.untested)
         except Exception as e:                             # noqa: BLE001 — never leave the issue busy
             traceback.print_exc()
             now = await d.db.get_desk_issue(slug, n) or {}

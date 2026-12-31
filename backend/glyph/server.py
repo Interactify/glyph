@@ -9712,7 +9712,7 @@ async def project_desk(project_id: str):
                    # Why the desk is not moving it on (stopped, a deploy that waits, shipped untested):
                    # Glyph's business, so it is shown here and never written in the issue (30/11).
                    "stopped_why": (r.get("stopped_why") or "")
-                   if r["state"] in ("stopped", "deploy-wait", "revert-wait", "shipped") else "",
+                   if r["state"] in ("stopped", "deploy-wait", "revert-wait", "shipped", "proposed") else "",
                    "url": f"{base}/issues/{r['number']}"}
                   for r in await db.list_desk_issues(slug) if r["state"] not in ("seen", "closed")]
         skipped = [{"number": n, "title": titles.get(n, ""), "reason": why, "url": f"{base}/issues/{n}"}

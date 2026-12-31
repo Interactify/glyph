@@ -170,3 +170,50 @@ def test_the_failure_line_falls_back_to_the_last_line_that_is_not_a_log_pointer(
     from glyph.github.desk_checkout import failure_line
     assert failure_line("something\nbroke here\n") == "broke here"
     assert failure_line("") == ""
+
+
+# ---- Python: a copy without an environment ran no test at all (31/12) ------------------------------
+
+def _py_repo(tmp_path, extra="[project.optional-dependencies]\ndev = ['pytest>=8']\ndocs = ['mkdocs']\n"):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_a.py").write_text("def test_a(): pass\n")
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "pyproject.toml").write_text("[project]\nname = 'x'\n" + extra)
+    return tmp_path
+
+
+async def test_a_python_copy_gets_its_own_environment_once(tmp_path):
+    from glyph.github.desk_checkout import prepare_dependencies
+    path, ran = _py_repo(tmp_path), []
+
+    async def run(cmd, cwd=None):
+        ran.append((cmd, cwd))
+        (path / "backend" / ".venv").mkdir(exist_ok=True)
+        return 0, ""
+    note = await prepare_dependencies(str(path), run=run)
+    (cmd, cwd), = ran
+    assert cwd == str(path / "backend") and ".venv" in cmd and ".[dev]" in cmd and "docs" not in cmd
+    assert "environment" in note
+    assert (path / "backend" / ".venv" / ".gitignore").read_text() == "*\n"   # `clean -fd` keeps it
+    await prepare_dependencies(str(path), run=run)
+    assert len(ran) == 1
+
+
+async def test_a_failed_python_install_leaves_nothing_and_says_so(tmp_path):
+    from glyph.github.desk_checkout import prepare_dependencies
+    path = _py_repo(tmp_path, extra="")
+
+    async def run(cmd, cwd=None):
+        (path / "backend" / ".venv").mkdir()
+        return 1, "error: no matching distribution"
+    assert "failed" in await prepare_dependencies(str(path), run=run)
+    assert not (path / "backend" / ".venv").exists()
+
+
+async def test_a_repository_without_python_tests_gets_no_environment(tmp_path):
+    from glyph.github.desk_checkout import prepare_dependencies
+    (tmp_path / "requirements.txt").write_text("requests\n")
+
+    async def run(cmd, cwd=None):
+        raise AssertionError(cmd)
+    assert await prepare_dependencies(str(tmp_path), run=run) == ""
