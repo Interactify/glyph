@@ -2577,7 +2577,9 @@ _SERVER_BIN = os.path.dirname(sys.executable)
 
 
 async def _run_command(argv: list[str], cwd: str, timeout: float = 120) -> str:
-    """Run a command, return its stdout. A SPAWN failure (missing binary, permission denied, ...)
+    """Run a command and return its stdout. A non-zero exit returns a string-compatible
+    `CommandFailed` marker carrying the status, so scanners can refuse to judge it while other
+    callers retain the stdout behaviour. A SPAWN failure (missing binary, permission denied, ...)
     RAISES rather than returning "".
 
     This is the production `run_command` handed to `evaluate_fix` -> `sources.scan()`, and that
@@ -2599,7 +2601,7 @@ async def _run_command(argv: list[str], cwd: str, timeout: float = 120) -> str:
     `isinstance(out, TimedOut)` and route the category to `failed`. Raising instead would have been
     correct for that one caller and wrong for the other ~forty, which is the mistake described
     above, in reverse."""
-    from glyph.improve.sources import TimedOut     # local, like every other glyph.improve import here
+    from glyph.improve.sources import CommandFailed, TimedOut  # local, like other improve imports
     env = {**os.environ, "PATH": _SERVER_BIN + os.pathsep + os.environ.get("PATH", "")}
     proc = await asyncio.create_subprocess_exec(
         *argv, cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
@@ -2613,7 +2615,10 @@ async def _run_command(argv: list[str], cwd: str, timeout: float = 120) -> str:
         except Exception:
             pass
         return TimedOut()
-    return (out or b"").decode("utf-8", "replace")
+    stdout = (out or b"").decode("utf-8", "replace")
+    if proc.returncode != 0:
+        return CommandFailed(stdout, proc.returncode)
+    return stdout
 
 
 async def _run_command_checked(argv: list[str], cwd: str, timeout: float = 120) -> tuple[bool, str]:
