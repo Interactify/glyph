@@ -173,6 +173,13 @@ class GodotTool(Tool):
         target = (base / path).resolve() if path else base
         if base != target and base not in target.parents:
             raise ValueError(f"path '{path}' is outside the working directory")
+        if target.is_file() and target.suffix == ".gd":
+            # A script names its containing project, not itself as Godot's --path.
+            for folder in (target.parent, *target.parent.parents):
+                if (folder / "project.godot").is_file():
+                    return str(folder)
+                if folder == base:
+                    break
         if target.is_file() and target.name == "project.godot":
             target = target.parent            # the project file names its project
         if target.is_dir() and not (target / "project.godot").is_file():
@@ -296,7 +303,10 @@ class GodotTool(Tool):
         root = Path(project)
         if args.path and args.path.endswith(".gd"):
             p = Path(args.path)
-            files = [p if p.is_absolute() else root / args.path]
+            script_path = p if p.is_absolute() else root / args.path
+            if not p.is_absolute() and not script_path.exists() and (Path(self.cwd) / p).exists():
+                script_path = Path(self.cwd) / p   # given from the working dir, like scene paths
+            files = [script_path]
         else:
             files = sorted(root.rglob("*.gd"))
         if not files:
