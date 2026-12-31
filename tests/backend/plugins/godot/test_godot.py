@@ -3,6 +3,8 @@ import base64
 import os
 from pathlib import Path
 
+import pytest
+
 from glyph.plugins.godot.tool import GodotTool, GodotArgs
 
 
@@ -107,6 +109,25 @@ async def test_godot_check_reports_errors(tmp_path):
     res = await tool.run(GodotArgs(action="check"))
     assert res["ok"] is False
     assert res["failures"] and any("SCRIPT ERROR" in " ".join(f["errors"]) for f in res["failures"])
+
+
+@pytest.mark.parametrize("use_working_dir", [False, True], ids=["project-relative", "working-directory-relative"])
+async def test_godot_check_of_one_script_uses_its_containing_project(tmp_path, use_working_dir):
+    proj = _project(tmp_path)
+    args_log = tmp_path / "godot_args"
+    tool = GodotTool()
+    tool.cwd = str(tmp_path if use_working_dir else proj)
+    path = "game/scripts/player.gd" if use_working_dir else "scripts/player.gd"
+    tool.binary = _fake_godot(tmp_path, f'printf "%s\\n" "$@" > "{args_log}"; exit 0')
+
+    res = await tool.run(GodotArgs(action="check", path=path))
+
+    assert res["ok"] is True
+    assert res["checked"] == 1
+    assert args_log.read_text(encoding="utf-8").splitlines() == [
+        "--headless", "--path", str(proj), "--check-only", "--script",
+        str(proj / "scripts" / "player.gd"),
+    ]
 
 
 async def test_godot_render_returns_screenshot_b64(tmp_path):
