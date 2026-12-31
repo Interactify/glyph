@@ -228,6 +228,42 @@ def test_branch_reaches_the_open_list(client, events):
     assert [e["chat"]["id"] for e in events() if e.get("type") == "open_chat_added"] == [new_id]
 
 
+def test_truncate_rejects_another_sessions_message(client):
+    session_a = _person_chat(client, "default", "A")
+    session_b = _person_chat(client, "default", "B")
+    db = server.app.state.db
+    client.portal.call(db.add_message, "message-b", session_b, "user", "from B")
+    client.portal.call(db.add_message, "message-a", session_a, "user", "from A")
+    before_a = client.get(f"/api/sessions/{session_a}/messages").json()
+    before_b = client.get(f"/api/sessions/{session_b}/messages").json()
+
+    response = client.post(f"/api/sessions/{session_a}/truncate",
+                           json={"message_id": "message-b"})
+
+    assert response.status_code in (400, 404)
+    assert client.get(f"/api/sessions/{session_a}/messages").json() == before_a
+    assert client.get(f"/api/sessions/{session_b}/messages").json() == before_b
+
+
+def test_branch_rejects_another_sessions_message(client):
+    session_a = _person_chat(client, "default", "A")
+    session_b = _person_chat(client, "default", "B")
+    db = server.app.state.db
+    client.portal.call(db.add_message, "message-b", session_b, "user", "from B")
+    client.portal.call(db.add_message, "message-a", session_a, "user", "from A")
+    before_a = client.get(f"/api/sessions/{session_a}/messages").json()
+    before_b = client.get(f"/api/sessions/{session_b}/messages").json()
+    before_open = set(_open_ids(client))
+
+    response = client.post(f"/api/sessions/{session_a}/branch",
+                           json={"message_id": "message-b"})
+
+    assert response.status_code in (400, 404)
+    assert set(_open_ids(client)) == before_open
+    assert client.get(f"/api/sessions/{session_a}/messages").json() == before_a
+    assert client.get(f"/api/sessions/{session_b}/messages").json() == before_b
+
+
 def test_talking_to_an_unlisted_glyph_chat_lists_it(client, monkeypatch, events):
     sid = _glyph_chat(client, "glyph-talk")
     assert sid not in _open_ids(client)

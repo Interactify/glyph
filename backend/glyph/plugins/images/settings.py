@@ -14,11 +14,14 @@ def load(saved, settings: dict) -> None:
 
 
 def apply(body, settings: dict) -> None:
-    settings["image_gen_enabled"] = bool(body.image_gen_enabled)
+    # None = a client that does not know the field: keep what is stored.
+    if getattr(body, "image_gen_enabled", None) is not None:
+        settings["image_gen_enabled"] = bool(body.image_gen_enabled)
 
 
 async def persist(db, body, settings: dict, memo) -> None:
-    await db.set_setting("llm_image_gen_enabled", "1" if body.image_gen_enabled else "0")
+    if getattr(body, "image_gen_enabled", None) is not None:
+        await db.set_setting("llm_image_gen_enabled", "1" if body.image_gen_enabled else "0")
 
 
 async def after_save(db, body, settings: dict, memo) -> None:

@@ -14,6 +14,7 @@ import sys
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
@@ -164,6 +165,94 @@ async def test_a_send_the_server_refuses_is_an_error_not_a_turn(tmp_path):
     assert "no such session" in scr.text
     assert scr.fg("no such session") == THEME.colors["error"]
     assert not working and not app.renderer.working
+
+
+@pytest.mark.parametrize("http_error", [False, True], ids=["refusal", "http-error"])
+async def test_a_failed_first_send_removes_its_empty_session(tmp_path, http_error):
+    server = FakeServer(tmp_path)
+    server.refuse_tasks = "no such session"
+    if http_error:
+        original_handler = server.handler
+        first_task = True
+
+        def handler(request):
+            nonlocal first_task
+            if first_task and request.method == "POST" and request.url.path.endswith("/tasks"):
+                first_task = False
+                original_handler(request)       # record the request and its refusal response
+                return httpx.Response(500, json={"detail": "task failed"}, request=request)
+            return original_handler(request)
+
+        server.handler = handler
+    with create_pipe_input() as pipe:
+        app = make_app(server, tmp_path, pt_input=pipe)
+
+        async def refused():
+            await until(lambda: "Sending failed:" in screen_of(app).text)
+            await at_prompt(app)
+            assert app.session_id is None
+            server.refuse_tasks = None
+            pipe.send_text("\x15")                          # clear the draft that came back
+
+        async def sent():
+            await until(lambda: len(server.posts("/tasks")) == 2)
+            await at_prompt(app)
+
+        await run_keys(app, pipe, "first\r", refused, "second\r", sent, "/exit\r")
+    task_paths = [p for m, p, _ in server.requests
+                  if m == "POST" and p.endswith("/tasks")]
+    assert len(task_paths) == 2
+    first_sid, second_sid = (p.split("/")[3] for p in task_paths)
+    assert first_sid != second_sid                       # the retry does not reuse the failed one
+    assert server.deletes(f"/api/sessions/{first_sid}") == 1
+    assert [r["id"] for r in server.sessions["p1"]] == [second_sid]
+
+
+async def _first_send_that_ends_in(tmp_path, error, accepted):
+    server = FakeServer(tmp_path)
+    original = server.handler
+    failed_once = []
+
+    def handler(request):
+        if not failed_once and request.method == "POST" and request.url.path.endswith("/tasks"):
+            failed_once.append(True)
+            if accepted:
+                original(request)
+            raise error("no answer", request=request)
+        return original(request)
+    server.handler = handler
+    with create_pipe_input() as pipe:
+        app = make_app(server, tmp_path, pt_input=pipe)
+
+        async def told():
+            await until(lambda: bool(failed_once) and "no answer" in screen_of(app).text)
+            await at_prompt(app)
+        await run_keys(app, pipe, "important\r", told, "\x15/exit\r")
+    return server, app
+
+
+async def test_a_message_the_server_may_have_taken_keeps_its_conversation(tmp_path):
+    """A late answer is not a refusal: the run may be going, and deleting its conversation loses it."""
+    server, app = await _first_send_that_ends_in(tmp_path, httpx.ReadTimeout, accepted=True)
+    assert not [p for m, p, _ in server.requests if m == "DELETE"]
+    assert [r["id"] for r in server.sessions["p1"]] == [app.session_id]
+    assert "may have" in screen_of(app).text
+
+
+def test_a_proxys_timeout_does_not_say_the_message_was_refused():
+    from glyph.cli_session.app import _never_taken
+    request = httpx.Request("POST", "http://x/tasks")
+
+    def answered(code):
+        return httpx.HTTPStatusError("x", request=request, response=httpx.Response(code, request=request))
+    assert _never_taken(answered(404)) and _never_taken(answered(500))
+    assert not _never_taken(answered(502)) and not _never_taken(answered(504))
+    assert not _never_taken(httpx.RemoteProtocolError("dropped"))
+
+
+async def test_a_message_that_never_left_takes_its_empty_conversation_along(tmp_path):
+    server, app = await _first_send_that_ends_in(tmp_path, httpx.ConnectError, accepted=False)
+    assert server.sessions["p1"] == [] and app.session_id is None
 
 
 # ---- I5: a password never becomes a message ----------------------------------------------------

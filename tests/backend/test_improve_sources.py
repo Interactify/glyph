@@ -154,3 +154,89 @@ async def test_real_run_command_wired_into_real_scan_fails_a_missing_binary_corr
     run = await sources.scan(str(tmp_path), {"bugfix"}, server._run_command)
     assert "bugfix" in run.failed
     assert "bugfix" not in run.ran
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("output", [
+    "",
+    "not json",
+    json.dumps({"error": "registry unreachable"}),
+    json.dumps({"vulnerabilities": {"lodash": "not-a-dict"}}),
+])
+async def test_unreadable_npm_audit_is_unverified_not_clean(tmp_path, output):
+    (tmp_path / "package.json").write_text("{}")
+
+    async def failed_audit(argv, cwd):
+        return output
+
+    run = await scan(str(tmp_path), {"dependencies"}, failed_audit)
+    assert "dependencies" not in run.ran
+    assert "dependencies" in run.failed
+    assert run.findings == []
+
+
+@pytest.mark.asyncio
+async def test_clean_npm_audit_is_still_verified(tmp_path):
+    (tmp_path / "package.json").write_text("{}")
+
+    async def clean_audit(argv, cwd):
+        return json.dumps({"vulnerabilities": {}})
+
+    run = await scan(str(tmp_path), {"dependencies"}, clean_audit)
+    assert "dependencies" in run.ran
+    assert "dependencies" not in run.failed
+
+
+@pytest.mark.asyncio
+async def test_nonzero_scanner_exit_is_unverified_not_clean(tmp_path, monkeypatch):
+    """The production runner must preserve a failing exit status for scan(), without changing its
+    string-like result for the many other callers that only need stdout."""
+    from glyph import server
+    from glyph.improve import sources
+
+    (tmp_path / "package.json").write_text("{}")
+    npm = next(sc for sc in sources.SCANNERS if sc.tool == "npm-audit")
+    monkeypatch.setattr(
+        npm, "command",
+        ["/bin/sh", "-c", "printf '%s' '{\"vulnerabilities\":{}}'; exit 7"])
+    run = await sources.scan(str(tmp_path), {"dependencies"}, server._run_command)
+    assert "dependencies" not in run.ran
+    assert "dependencies" in run.failed
+    assert "exit" in run.failed["dependencies"]
+    assert run.findings == []
+
+
+# ---- "found something" is not "failed" ------------------------------------------------------------
+# ruff, bandit and every audit tool exit 1 WHEN THEY FIND SOMETHING. Reading any non-zero exit as a
+# broken scanner emptied every scan of a project with problems in it.
+
+@pytest.mark.asyncio
+async def test_a_real_linter_that_finds_something_is_a_result(tmp_path):
+    from glyph import server
+    from glyph.improve import sources
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\nversion='0'\n")
+    (tmp_path / "a.py").write_text("import os\n")
+    run = await sources.scan(str(tmp_path), {"bugfix"}, server._run_command)
+    assert "F401" in {f.rule_id for f in run.findings} and run.ran == {"bugfix"} and not run.failed
+    assert await sources.run_scanners(str(tmp_path), {"bugfix"}, server._run_command)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marker,output,code,found", [
+    ("package.json", {"vulnerabilities": {"lodash": {"severity": "high"}}}, 1, True),
+    ("pnpm-lock.yaml", {"advisories": {"1": {"module_name": "lodash", "severity": "high"}}}, 1, True),
+    ("yarn.lock", {"type": "auditAdvisory", "data": {"advisory": {"module_name": "lodash", "severity": "high"}}}, 8, True),
+    ("requirements.txt", {"dependencies": [{"name": "x", "vulns": [{"id": "CVE-1"}]}]}, 1, True),
+    ("pnpm-lock.yaml", {"error": {"code": "ERR_PNPM_AUDIT_BAD_RESPONSE"}}, 1, False),
+    ("requirements.txt", {}, 1, False),
+    ("requirements.txt", {"dependencies": [{"name": "x", "vulns": [{"id": "CVE-1"}]}]}, 2, False),
+])
+async def test_an_audit_that_exits_nonzero_counts_only_with_findings_to_show(tmp_path, marker, output, code, found):
+    from glyph.improve.sources import CommandFailed
+    (tmp_path / marker).write_text("{}")
+
+    async def audit(argv, cwd):
+        return CommandFailed(json.dumps(output), code)
+    run = await scan(str(tmp_path), {"dependencies"}, audit)
+    assert bool(run.findings) is found
+    assert ("dependencies" in run.ran) is found and ("dependencies" in run.failed) is not found

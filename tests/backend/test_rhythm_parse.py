@@ -101,6 +101,20 @@ def test_an_interval_below_a_minute_is_not_a_rhythm():
     assert isinstance(parse_rhythm("every 10 seconds", tz=CPH), Unparsed)
 
 
+@pytest.mark.parametrize("words", [
+    "every day at 25:00",
+    "every day at 12:60",
+    "every day at 25",
+    "every day 25:00",
+    "every day at 13 pm",
+    "every day at 0 am",
+])
+def test_an_impossible_time_is_asked_back_instead_of_defaulted(words):
+    r = parse_rhythm(words, tz=CPH)
+    assert isinstance(r, Unparsed), (words, r)
+    assert r.missing == "a valid time of day"
+
+
 def test_json_round_trip():
     r = parse_rhythm("mondays and thursdays at 7 pm", tz=CPH)
     assert Rhythm.from_json(r.to_json()) == r

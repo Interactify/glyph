@@ -227,7 +227,7 @@ async def test_evaluate_fix_dependency_scope_is_manifest_only(tmp_path, monkeypa
 
     async def rc_manifest(argv, cwd):
         if argv[0] == "npm":
-            return "{}"                                   # no dependency findings after fix
+            return '{"vulnerabilities": {}}'               # valid clean audit after the fix
         if argv[:2] == ["git", "diff"]:
             stat = " package-lock.json | 4 +--\n"
             if "--name-only" in argv:          # paths now come from --name-only
@@ -240,7 +240,7 @@ async def test_evaluate_fix_dependency_scope_is_manifest_only(tmp_path, monkeypa
 
     async def rc_code(argv, cwd):
         if argv[0] == "npm":
-            return "{}"
+            return '{"vulnerabilities": {}}'
         if argv[:2] == ["git", "diff"]:
             stat = " src/app.py | 20 ++++\n"              # touched code, not a manifest
             if "--name-only" in argv:          # paths now come from --name-only

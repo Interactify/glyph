@@ -68,6 +68,34 @@ async def test_push_gated_result_shape(db, tmp_path):
     assert push[3].get("GIT_CONFIG_KEY_0") == "http.extraheader"
 
 
+@pytest.mark.parametrize("method,args", [
+    ("push", ("o__r", "--mirror")),
+    ("push_and_open_pr", ("o__r", "--mirror", "title", "body")),
+])
+async def test_push_entry_points_reject_option_like_refspecs_before_git(db, tmp_path, method, args):
+    r = FakeRunner()
+    mgr = RepoManager(db, token_getter=lambda: "t", workspace=str(tmp_path / "ws"), runner=r)
+    await db.add_github_repo("o__r", "https://github.com/o/r", "/tmp/x", "main")
+
+    out = await getattr(mgr, method)(*args)
+
+    assert out["ok"] is False
+    assert "invalid" in out["error"].lower()
+    assert r.calls == [], "an invalid refspec must never reach git"
+
+
+async def test_push_accepts_branch_and_refspec_forms(db, tmp_path):
+    r = FakeRunner()
+    mgr = RepoManager(db, token_getter=lambda: "t", workspace=str(tmp_path / "ws"), runner=r)
+    await db.add_github_repo("o__r", "https://github.com/o/r", "/tmp/x", "main")
+
+    for branch in ("feature/x", "HEAD", "+local-merge:beta", ":old-branch"):
+        out = await mgr.push("o__r", branch)
+        assert out["ok"] is True, (branch, out)
+        push = next(c for c in reversed(r.calls) if c[0] == "git" and "push" in c[1])
+        assert push[1][-1] == branch
+
+
 async def test_status_reports_git_failure(db, tmp_path):
     r = FakeRunner()
     r.script[("git", "status")] = (128, "", "fatal: not a git repository")

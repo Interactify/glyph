@@ -169,6 +169,8 @@ class GodotTool(Tool):
         `info` with "no project.godot" and ran `--path` on a folder Godot does not recognise. Two or
         more is a question for the caller, not a guess."""
         from glyph.project_dirs import godot_project_dirs
+        if path and path.endswith(".gd"):
+            return str(self._script_in_project(path)[0])
         base = Path(self.cwd).resolve()
         target = (base / path).resolve() if path else base
         if base != target and base not in target.parents:
@@ -184,6 +186,24 @@ class GodotTool(Tool):
                 raise ValueError(f"this folder holds more than one Godot project ({names}) — pass "
                                  f"`path` to say which")
         return str(target)
+
+    def _script_in_project(self, path: str) -> tuple[Path, Path]:
+        """(project folder, script) for one .gd file, named from the working dir or — as the tool's
+        description says — from the Godot project's folder, with or without `res://`."""
+        base = Path(self.cwd).resolve()
+        script = (base / path).resolve()
+        if path.startswith("res://") or (base in script.parents and not script.is_file()):
+            script = (Path(self._project(None)) / path.removeprefix("res://")).resolve()
+        if base not in script.parents:
+            raise ValueError(f"path '{path}' is outside the working directory")
+        if not script.is_file():
+            raise ValueError(f"no script at '{path}'")
+        for folder in script.parents:
+            if (folder / "project.godot").is_file():
+                return folder, script
+            if folder == base:
+                break
+        raise ValueError(f"'{path}' is not in a Godot project (no project.godot above it)")
 
     def _scene_res(self, project: str, scene: str) -> str:
         """Normalise a scene reference to a res:// path."""
@@ -295,8 +315,7 @@ class GodotTool(Tool):
         # Parse-only check (no _ready side effects): --check-only over each .gd file.
         root = Path(project)
         if args.path and args.path.endswith(".gd"):
-            p = Path(args.path)
-            files = [p if p.is_absolute() else root / args.path]
+            files = [self._script_in_project(args.path)[1]]
         else:
             files = sorted(root.rglob("*.gd"))
         if not files:

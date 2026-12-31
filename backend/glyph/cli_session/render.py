@@ -915,8 +915,9 @@ class Renderer:
 
     def switch_session(self, session_id: str | None) -> None:
         """Follow another session (`/new`, `/resume`): its events from now on, and none of the
-        previous session's context or plan on the status line."""
+        previous session's context, plan, or kept tool calls."""
         self.session_id = session_id
+        self._calls.clear()
         self._ctx = None
         self._plan = None
         self._plan_holds = True
