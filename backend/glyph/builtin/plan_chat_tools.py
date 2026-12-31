@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from glyph.knowledge.requirements import LedgerStore
+from glyph.knowledge.requirements import LedgerStore, normalise, quote_in
 from glyph.tools.base import Tool
 
 _NA = {"ok": False, "error": "planning is not available in this context"}
@@ -48,6 +48,14 @@ class PlanProjectTool(Tool):
         return res
 
 
+def _said(quote: str, messages: list[str]) -> bool:
+    """The person's words, whatever their case and line breaks — or a whole short answer ("ja"),
+    which `quote_in` leaves out because two letters are found inside almost any message."""
+    def bare(text: str) -> str:
+        return normalise(text).strip(" .,!?")
+    return quote_in(quote, messages) or (bool(bare(quote)) and any(bare(quote) == bare(m) for m in messages))
+
+
 class PlanRunArgs(BaseModel):
     quote: str = Field(..., description="The person's exact words asking to run or continue the plan.")
 
@@ -61,12 +69,17 @@ class PlanRunTool(Tool):
     def __init__(self):
         self.db = self.session_id = self.fallback_dir = None
         self.run_plan = None
+        self.messages_provider = None     # async () -> the person's own messages in this session
 
     async def run(self, args: PlanRunArgs) -> dict:
         if self.run_plan is None or not self.session_id:
             return _NA
         if not (args.quote or "").strip():
             return {"ok": False, "error": "quote the person's words that asked to run the plan"}
+        messages = await self.messages_provider() if self.messages_provider else []
+        if not _said(args.quote, messages):
+            return {"ok": False, "error": "quote the person's words that asked to run the plan — "
+                                          "exactly as they wrote them in this conversation"}
         res = await self.run_plan(args.quote)
         if res.get("blocked"):
             msgs = [p.get("message", "") for p in (res.get("review") or {}).get("problems", [])]

@@ -4191,6 +4191,11 @@ class Engine:
             async def _run_plan(text, _sid=item.session_id):
                 return await self.request_plan_run(_sid, text)
             _pr.run_plan = _run_plan
+
+            async def _plan_run_messages(_sid=item.session_id):
+                rows = await self.db.get_messages(_sid)
+                return [r.get("content") or "" for r in rows if r.get("role") == "user"]
+            _pr.messages_provider = _plan_run_messages
         _pfh = registry.get("plan_from_here")
         if _pfh is not None:
             async def _start_plan_task(text, force_skill, _item=item):

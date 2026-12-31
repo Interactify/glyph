@@ -281,6 +281,26 @@ async def test_a_scanner_that_could_not_run_is_not_a_pass(tmp_path, monkeypatch)
     assert res["checks"].get("finding_gone") is None      # not judged, not assumed
 
 
+async def test_an_unreadable_npm_audit_fails_the_verification_gate(tmp_path, monkeypatch):
+    """An audit error envelope is not an empty vulnerability list: the gate must refuse to judge."""
+    (tmp_path / "pnpm-lock.yaml").unlink()       # the autouse fixture selects pnpm; this case is npm
+    (tmp_path / "package.json").write_text("{}")
+    monkeypatch.setattr("glyph.improve.execute._run_test_suite", lambda wd: _passed())
+    monkeypatch.setattr("glyph.improve.execute._run_build_suite", lambda wd: _passed())
+
+    async def rc(argv, cwd):
+        if argv[0] == "npm":
+            return json.dumps({"error": "registry unreachable"})
+        if argv[:2] == ["git", "diff"]:
+            return "package-lock.json\n" if "--name-only" in argv else " package-lock.json | 2 +-\n"
+        return ""
+
+    res = await evaluate_fix(str(tmp_path), _dep_proposal(), run_command=rc, base_ref="b")
+    assert res["passed"] is False
+    assert "finding_gone" not in res["checks"]
+    assert "could not verify" in res["reason"]
+
+
 async def test_a_scanner_that_ran_and_found_nothing_is_still_a_pass(tmp_path, monkeypatch):
     """The honest half: an audit that actually ran and reports the advisory gone IS the oracle."""
     from glyph.improve.execute import evaluate_fix

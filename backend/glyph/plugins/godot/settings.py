@@ -41,20 +41,26 @@ def apply(body, settings: dict):
     # changed — switching to/from "cli"/"fennara" must drop or (re)provision the Fennara MCP
     # server immediately, not silently wait for an unrelated MCP-settings save or a restart.
     previous = settings.get("godot_backend")
-    settings.update(godot_backend=body.godot_backend,
-                    godot_editor_autorestart=body.godot_editor_autorestart)
+    # None = a client that does not know the field: keep what is stored.
+    if getattr(body, "godot_backend", None) is not None:
+        settings["godot_backend"] = body.godot_backend
+    if getattr(body, "godot_editor_autorestart", None) is not None:
+        settings["godot_editor_autorestart"] = body.godot_editor_autorestart
     return previous
 
 
 async def persist(db, body, settings: dict, previous) -> None:
-    await db.set_setting("llm_godot_backend", body.godot_backend)
-    await db.set_setting("llm_godot_editor_autorestart", "1" if body.godot_editor_autorestart else "")
+    if getattr(body, "godot_backend", None) is not None:
+        await db.set_setting("llm_godot_backend", body.godot_backend)
+    if getattr(body, "godot_editor_autorestart", None) is not None:
+        await db.set_setting("llm_godot_editor_autorestart",
+                             "1" if body.godot_editor_autorestart else "")
 
 
 async def after_save(db, body, settings: dict, previous) -> None:
     # After the image keys, the context pin and the workspace are written, as it was in server.py:
     # a reload that raises must not cost them.
-    if body.godot_backend != previous:
+    if getattr(body, "godot_backend", None) is not None and body.godot_backend != previous:
         # A full manager rebuild+reconnect on every settings save would be far heavier than the
         # problem this solves, so it only runs when the backend choice actually moved — e.g. a
         # server connected under "fennara"/"both" must not stay live once the user picks "cli".

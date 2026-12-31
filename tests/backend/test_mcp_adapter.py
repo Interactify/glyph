@@ -896,6 +896,6 @@ async def test_the_restarter_is_armed_by_default():
     the feature would simply stop existing while every other test stayed green."""
     from glyph import server
     assert server.LLM_SETTINGS["godot_editor_autorestart"] is True
-    # An omitted field keeps it on — the shape `glyph settings set` and any partial PUT produce.
+    # An omitted field is None on the request model; applying it keeps the stored value on.
     body = server.SettingsBody(base_url="http://x", model="m", api_key="")
-    assert body.godot_editor_autorestart is True
+    assert body.godot_editor_autorestart is None

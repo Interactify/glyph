@@ -552,7 +552,7 @@ async def test_a_refused_send_keeps_the_choice_for_the_retry(tmp_path):
     assert tasks(server) == [message("one", verify=True), message("again", verify=True)]
 
 
-async def test_a_choice_before_the_first_message_is_the_new_sessions(tmp_path):
+async def test_a_choice_before_a_failed_first_message_follows_the_replacement(tmp_path):
     server = server_with_sessions(tmp_path)
     server.refuse_tasks = "busy"
     seen = {}
@@ -567,13 +567,18 @@ async def test_a_choice_before_the_first_message_is_the_new_sessions(tmp_path):
             pipe.send_text("\x15")
 
         async def sent():
-            await until(lambda: len(tasks(server, app.session_id)) == 2)
+            await until(lambda: len(tasks(server, app.session_id)) == 1)
             await at_prompt(app)
 
         await run_keys(app, pipe, "/verify on\r", "one\r", refused, "again\r", sent, "/exit\r")
     assert "verify on" in seen["status"]
-    assert tasks(server, app.session_id) == [message("one", verify=True),
-                                             message("again", verify=True)]
+    task_paths = [p for m, p, _ in server.requests
+                  if m == "POST" and p.endswith("/tasks")]
+    assert len(task_paths) == 2
+    first_sid, second_sid = (p.split("/")[3] for p in task_paths)
+    assert first_sid != second_sid
+    assert tasks(server, first_sid) == [message("one", verify=True)]
+    assert tasks(server, second_sid) == [message("again", verify=True)]
 
 
 async def test_a_choice_never_rides_into_another_session_and_waits_in_its_own(tmp_path):

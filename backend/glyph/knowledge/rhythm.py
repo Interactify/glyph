@@ -197,32 +197,36 @@ def _ask_back(r: _Reader) -> str | None:
     return None
 
 
-def _time_of(r: _Reader) -> tuple[tuple[int, int] | None, list[str]]:
-    """(the time the words say, what was assumed about it)."""
+def _time_of(r: _Reader) -> tuple[tuple[int, int] | None, list[str], bool]:
+    """(the time the words say, what was assumed about it, whether the time was invalid)."""
     for rx, english in ((_AT, True), (_AMPM, False)):
         m = r.find(rx)
         if m:
             h, mi, ampm = int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "")
+            if ampm and not 1 <= h <= 12:
+                return None, [], True
             if ampm == "pm" and h < 12:
                 h += 12
             elif ampm == "am" and h == 12:
                 h = 0
             if not (0 <= h <= 23 and 0 <= mi <= 59):
-                return None, []
+                return None, [], True
             said_at = english and m.group(0).startswith("at")
             if said_at and not ampm and 1 <= h <= 12 and not m.group(1).startswith("0"):
-                return (h, mi), [f"am/pm: {h:02d}:{mi:02d}"]     # "at 7" — 07:00, said out loud
-            return (h, mi), []
+                return (h, mi), [f"am/pm: {h:02d}:{mi:02d}"], False  # "at 7" — 07:00, said out loud
+            return (h, mi), [], False
     m = r.find(_CLOCK)
-    if m and int(m.group(1)) <= 23 and int(m.group(2)) <= 59:
+    if m:
         h, mi = int(m.group(1)), int(m.group(2))
+        if not (0 <= h <= 23 and 0 <= mi <= 59):
+            return None, [], True
         if 1 <= h <= 12 and not m.group(1).startswith("0"):
-            return (h, mi), [f"am/pm: {h:02d}:{mi:02d}"]
-        return (h, mi), []
+            return (h, mi), [f"am/pm: {h:02d}:{mi:02d}"], False
+        return (h, mi), [], False
     for words, hm in TIME_WORDS:
         if r.find(words):
-            return hm, []
-    return None, []
+            return hm, [], False
+    return None, [], False
 
 
 def parse_rhythm(words: str, *, tz: str) -> Rhythm | Unparsed:
@@ -234,7 +238,9 @@ def parse_rhythm(words: str, *, tz: str) -> Rhythm | Unparsed:
         if m:
             return Unparsed(words, f"what '{m.group(0)}' means here")
     r = _Reader(text)
-    at, assumed = _time_of(r)
+    at, assumed, invalid_time = _time_of(r)
+    if invalid_time:
+        return Unparsed(words, "a valid time of day")
 
     m = r.find(_INTERVAL)
     if m:

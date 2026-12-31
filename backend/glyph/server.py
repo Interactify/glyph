@@ -73,6 +73,7 @@ from glyph.tools.search import SearchTool
 from glyph.tools.shell import ShellTool
 
 DEFAULT_PROJECT = "default"
+_SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 hub = None  # set below after Hub is defined
 engine = None
@@ -2327,6 +2328,8 @@ async def patch_session(session_id: str, body: SessionPatch):
 
 @app.delete("/api/sessions/{session_id}")
 async def delete_session(session_id: str):
+    if not _SESSION_ID_RE.fullmatch(session_id or ""):
+        return JSONResponse({"error": "Invalid session ID"}, status_code=400)
     await app.state.engine.remove(session_id)  # drop it from the live queue if pending
     # ...and any standing "pause after this task" for it. A request for a session that no longer
     # exists can never be honoured or cancelled, and it would sit in every queue snapshot.
@@ -2574,7 +2577,9 @@ _SERVER_BIN = os.path.dirname(sys.executable)
 
 
 async def _run_command(argv: list[str], cwd: str, timeout: float = 120) -> str:
-    """Run a command, return its stdout. A SPAWN failure (missing binary, permission denied, ...)
+    """Run a command and return its stdout. A non-zero exit returns a string-compatible
+    `CommandFailed` marker carrying the status, so scanners can refuse to judge it while other
+    callers retain the stdout behaviour. A SPAWN failure (missing binary, permission denied, ...)
     RAISES rather than returning "".
 
     This is the production `run_command` handed to `evaluate_fix` -> `sources.scan()`, and that
@@ -2596,7 +2601,7 @@ async def _run_command(argv: list[str], cwd: str, timeout: float = 120) -> str:
     `isinstance(out, TimedOut)` and route the category to `failed`. Raising instead would have been
     correct for that one caller and wrong for the other ~forty, which is the mistake described
     above, in reverse."""
-    from glyph.improve.sources import TimedOut     # local, like every other glyph.improve import here
+    from glyph.improve.sources import CommandFailed, TimedOut  # local, like other improve imports
     env = {**os.environ, "PATH": _SERVER_BIN + os.pathsep + os.environ.get("PATH", "")}
     proc = await asyncio.create_subprocess_exec(
         *argv, cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
@@ -2610,7 +2615,10 @@ async def _run_command(argv: list[str], cwd: str, timeout: float = 120) -> str:
         except Exception:
             pass
         return TimedOut()
-    return (out or b"").decode("utf-8", "replace")
+    stdout = (out or b"").decode("utf-8", "replace")
+    if proc.returncode != 0:
+        return CommandFailed(stdout, proc.returncode)
+    return stdout
 
 
 async def _run_command_checked(argv: list[str], cwd: str, timeout: float = 120) -> tuple[bool, str]:
@@ -8374,7 +8382,9 @@ class TruncateBody(BaseModel):
 
 @app.post("/api/sessions/{session_id}/truncate")
 async def truncate_session(session_id: str, body: TruncateBody):
-    await app.state.db.truncate_session_from(session_id, body.message_id)
+    truncated = await app.state.db.truncate_session_from(session_id, body.message_id)
+    if not truncated:
+        return JSONResponse({"error": "Message not found in session"}, status_code=404)
     return {"ok": True}
 
 
@@ -8383,7 +8393,9 @@ async def branch_session(session_id: str, body: TruncateBody):
     src = await app.state.db.get_session(session_id)
     title = (src["title"] if src else "Session") + " (branch)"
     new_id = uuid.uuid4().hex
-    await app.state.db.branch_session(session_id, body.message_id, new_id, title)
+    branched = await app.state.db.branch_session(session_id, body.message_id, new_id, title)
+    if not branched:
+        return JSONResponse({"error": "Message not found in session"}, status_code=404)
     # The copy is the person's and listed (db.branch_session), so every sidebar must hear of it.
     await _broadcast_open_chat_added(new_id)
     return {"id": new_id}
@@ -8869,11 +8881,12 @@ class SettingsBody(BaseModel):
     search_browser_url: str | None = None
     #: The masked value GET returns (`_KEY_MASK`) also means "keep the stored key"; "" clears it.
     brave_api_key: str | None = None
-    image_gen_enabled: bool = False
-    # None = a client older than video: the stored value is kept (plugins/video/settings.py).
+    # None = a client older than image/video: the stored value is kept.
+    image_gen_enabled: bool | None = None
     video_gen_enabled: bool | None = None
-    godot_backend: Literal["both", "fennara", "cli"] = "both"
-    godot_editor_autorestart: bool = True
+    # None = a client older than these fields: keep the stored values.
+    godot_backend: Literal["both", "fennara", "cli"] | None = None
+    godot_editor_autorestart: bool | None = None
     workspace: str = ""
     model_routing: bool = True
     self_improve: bool = True

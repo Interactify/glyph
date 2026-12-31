@@ -2,6 +2,8 @@
 same gate the HTTP endpoint uses), set_phase_stops paces it. Each call carries the person's own
 words and is wired ONLY on the main chat registry — a sub-agent, a review run, or an explore run
 must never be able to start or run a plan on its own initiative."""
+import pytest
+
 import glyph.agent.engine as engine_mod
 
 
@@ -46,6 +48,15 @@ def _wire(t, tmp_path):
     return t
 
 
+def _wire_plan_run(tmp_path):
+    t = _wire(PlanRunTool(), tmp_path)
+
+    async def messages():
+        return ["kør planen"]
+    t.messages_provider = messages
+    return t
+
+
 async def test_plan_project_calls_the_engine_and_records_the_words(tmp_path):
     seen = []
     t = _wire(PlanProjectTool(), tmp_path)
@@ -66,7 +77,7 @@ async def test_plan_project_refuses_without_the_persons_words(tmp_path):
 
 
 async def test_plan_run_goes_through_the_gate(tmp_path):
-    t = _wire(PlanRunTool(), tmp_path)
+    t = _wire_plan_run(tmp_path)
 
     async def run(text):
         return {"ok": False, "blocked": True, "review": {"problems": [{"message": "R1 has no task"}]}}
@@ -76,7 +87,7 @@ async def test_plan_run_goes_through_the_gate(tmp_path):
 
 
 async def test_plan_run_refuses_without_the_persons_words(tmp_path):
-    t = _wire(PlanRunTool(), tmp_path)
+    t = _wire_plan_run(tmp_path)
 
     async def run(text):
         raise AssertionError("must not reach the gate without the person's words")
@@ -85,10 +96,47 @@ async def test_plan_run_refuses_without_the_persons_words(tmp_path):
     assert res["ok"] is False
 
 
+async def test_plan_run_refuses_a_quote_the_person_did_not_say(tmp_path):
+    t = _wire_plan_run(tmp_path)
+
+    async def messages():
+        return ["please continue the plan"]
+    t.messages_provider = messages
+    called = []
+
+    async def run(text):
+        called.append(text)
+        return {"ok": True}
+    t.run_plan = run
+
+    res = await t.run(PlanRunArgs(quote="kør"))
+    assert res["ok"] is False
+    assert "quote the person's words" in res["error"]
+    assert called == [], "an invented quote must not reach the plan gate"
+
+
+@pytest.mark.parametrize("said,quote,ok", [
+    ("Kør planen\n nu, tak", "kør planen nu", True),         # case and line breaks are not the words
+    ("Ja!", "ja", True),                                      # a whole answer, however short
+    ("Jamen vent lidt", "ja", False),                         # a fragment of another word is not one
+    ("Kør planen", "ø", False),
+])
+async def test_plan_run_matches_the_words_not_their_spelling(tmp_path, said, quote, ok):
+    t = _wire_plan_run(tmp_path)
+
+    async def messages():
+        return [said]
+
+    async def run(text):
+        return {"ok": True}
+    t.messages_provider, t.run_plan = messages, run
+    assert (await t.run(PlanRunArgs(quote=quote)))["ok"] is ok
+
+
 async def test_plan_run_surfaces_a_non_blocked_error(tmp_path):
     """`request_plan_run` can fail for reasons other than a review block (e.g. "no such session").
     That message must reach the model, not get flattened into a bare {"ok": False}."""
-    t = _wire(PlanRunTool(), tmp_path)
+    t = _wire_plan_run(tmp_path)
 
     async def run(text):
         return {"ok": False, "error": "no such session"}
@@ -129,6 +177,48 @@ async def db(tmp_path):
         yield d
     finally:
         await d.close()
+
+
+async def test_plan_run_wiring_checks_quotes_against_user_messages(db, tmp_path, monkeypatch):
+    results = []
+
+    async def fake_run_task(task, llm, registry, store, emit, **kw):
+        if not results:
+            tool = registry.get("plan_run")
+            results.append(await tool.run(PlanRunArgs(quote="kør")))
+            results.append(await tool.run(PlanRunArgs(quote="please continue")))
+        return []
+
+    monkeypatch.setattr(engine_mod, "run_task", fake_run_task)
+    await db.create_project("p1", "P")
+    await db.create_session("s1", "p1", "one")
+
+    def registry_factory(store=None, disabled=None, project_id=None):
+        return ToolRegistry([PlanRunTool()])
+
+    engine = Engine(
+        db=db,
+        llm_factory=lambda model=None: _FakeLLM(),
+        registry_factory=registry_factory,
+        store_factory=lambda pid: KnowledgeStore(str(tmp_path / "g"), str(tmp_path / f"p_{pid}")),
+        broadcast=lambda b: None,
+    )
+    requested = []
+
+    async def request_plan_run(session_id, text):
+        requested.append((session_id, text))
+        return {"ok": True}
+    engine.request_plan_run = request_plan_run
+    engine.start()
+
+    await engine.enqueue("s1", "p1", "please continue the plan")
+    await engine.resume()
+    await engine.queue_idle()
+    await engine.stop()
+
+    assert results[0]["ok"] is False
+    assert results[1]["ok"] is True
+    assert requested == [("s1", "please continue")]
 
 
 async def test_plan_project_wiring_queues_a_project_build_run(db, tmp_path, monkeypatch):

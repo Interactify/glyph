@@ -10,6 +10,8 @@ import re
 import shlex
 from pathlib import Path
 
+from glyph.agent.observing_command import only_observes
+
 # Matches a relative file path: must contain a '/' or have a known file extension, no URL scheme.
 # Examples: src/main.py, index.html, dist/bundle.js
 # Non-examples: README (no extension, no slash), http://..., "build", "e.g.", "user.name"
@@ -69,20 +71,14 @@ def _backticked(text: str, start: int, end: int) -> bool:
     return text[start - 1:start] == "`" and text[end:end + 1] == "`"
 
 
-# A command that only OBSERVES is safe to run unattended. This path is the only one that reads a
-# command out of prose an LLM wrote, so anything that could write, publish, install or fetch is
-# refused — the task then blocks exactly as it did before. Never a false pass; only a refusal to act.
-_UNSAFE_IN_CHECK = (
-    "rm ", "rmdir", "mv ", "cp ", "dd ", "mkfs", "chmod", "chown", "kill", "sudo", "su ",
-    "git push", "git commit", "git reset", "git checkout", "git clean", "npm publish", "pip install",
-    "npm install", "apt", "brew ", "curl", "wget", "ssh ", "scp ", "docker", "systemctl", "shutdown",
-    "reboot", "truncate", "tee ",
-)
+# This path is the only one that reads a command out of prose an LLM wrote, so one that could write,
+# publish, install or fetch is refused (`only_observes`) — the task then blocks exactly as it did
+# before. Never a false pass; only a refusal to act.
 _CMD_RE = re.compile(r'\brun\s+`([^`]{2,400})`', re.I)
 # Text-searching tools. A check built only out of these asks whether a string is present in a file
 # the task is free to write — so the task can pass it by typing the string, and it is therefore not
 # evidence of anything.
-_TEXT_SEARCH = ("grep", "rg ", "ripgrep", "ack ", "egrep", "fgrep", "awk ", "sed -n", "findstr")
+_TEXT_SEARCH = re.compile(r"(?<![\w-])(?:[efz]?grep|rg|ripgrep|ack|g?awk|sed -n|findstr)(?![\w-])", re.I)
 
 
 def _only_looks_for_text(cmd: str) -> bool:
@@ -101,7 +97,7 @@ def _only_looks_for_text(cmd: str) -> bool:
     parts = [p.strip() for p in re.split(r'&&|\|\||;', cmd) if p.strip()]
     if not parts:
         return False
-    return any(any(t in p.lower() for t in _TEXT_SEARCH) for p in parts)
+    return any(_TEXT_SEARCH.search(p) for p in parts)
 
 
 def extract_command_check(acceptance: str) -> dict | None:
@@ -121,8 +117,7 @@ def extract_command_check(acceptance: str) -> dict | None:
     cmd = m.group(1).strip()
     if not cmd:
         return None
-    low = cmd.lower()
-    if any(bad in low for bad in _UNSAFE_IN_CHECK) or ">" in cmd or "|" in cmd:
+    if ">" in cmd or "|" in cmd or not only_observes(cmd):
         return None
     if _only_looks_for_text(cmd):
         return None
@@ -971,7 +966,7 @@ async def run_checks(checks, working_dir, *, run_command, http_get):
             try:
                 ok = c.get("text", "") in (base / c.get("path", "")).read_text(encoding="utf-8")
                 out = "" if ok else f"'{c.get('text')}' not found in {c.get('path')}"
-            except OSError:
+            except (OSError, UnicodeDecodeError):
                 ok, out = False, f"could not read {c.get('path')}"
             results.append({"type": "file_contains", "name": name, "passed": ok, "path": c.get("path", ""), "output": out})
         elif t == "http_ok":

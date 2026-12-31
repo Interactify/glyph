@@ -46,6 +46,20 @@ def test_the_switch_round_trips_and_survives_a_restart(monkeypatch, tmp_path):
         assert c.get("/api/settings").json()["image_gen_enabled"] is True
 
 
+def test_a_client_that_omits_the_field_keeps_the_stored_value(monkeypatch, tmp_path):
+    with _client(monkeypatch, tmp_path) as c:
+        body = c.get("/api/settings").json()
+        body["image_gen_enabled"] = True
+        assert c.put("/api/settings", json=body).json()["ok"] is True
+        body.pop("image_gen_enabled")
+        assert c.put("/api/settings", json=body).json()["ok"] is True
+        assert c.get("/api/settings").json()["image_gen_enabled"] is True
+        assert asyncio.run(c.app.state.db.get_setting("llm_image_gen_enabled")) == "1"
+        body["image_gen_enabled"] = False
+        assert c.put("/api/settings", json=body).json()["ok"] is True
+        assert c.get("/api/settings").json()["image_gen_enabled"] is False
+
+
 def test_the_removed_image_keys_are_gone_from_the_wire():
     fields = server.SettingsBody.model_fields
     assert not {"image_gen_url", "image_gen_api_key", "image_gen_model"} & set(fields)
