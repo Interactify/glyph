@@ -215,6 +215,21 @@ def test_a_checklist_is_not_a_kept_call():
     assert r.recent_calls() == []
 
 
+def test_switching_session_forgets_the_previous_tool_calls():
+    r = renderer()
+    r.handle({"type": "tool_call_start", "session_id": "s", "id": "old", "tool": "shell",
+              "args_raw": json.dumps({"command": "make secret"})})
+
+    r.switch_session("other")
+
+    assert r.recent_calls() == []
+    assert r.expand(1) is False
+    r.handle({"type": "tool_call_start", "session_id": "other", "id": "new", "tool": "shell",
+              "args_raw": json.dumps({"command": "make current"})})
+    assert [call.call_id for call in r.recent_calls()] == ["new"]
+    assert r.expand(1) is True
+
+
 def test_the_expanded_call_in_plain_mode():
     import io
 
