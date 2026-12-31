@@ -523,3 +523,67 @@ def test_the_tester_is_told_to_try_to_break_the_fix(where):
     from glyph.github.desk_test import test_directive as directive
     text = directive({"number": 1}, where=where, found="", diff="", app_url="", app_reason="", checks=[])
     assert ("try to break the fix" in text) is (where == "locally")
+
+
+# ---- the emergency brake: fixes given up in a row ---------------------------------------------------
+async def _queue_fix(env, n):
+    env.gh.add_issue(n)
+    await env.db.put_desk_issue("o__r", n, state="queued-fix")
+
+
+async def _give_up(env, n):
+    """Issue `n` ends as a fix that failed its last round."""
+    from glyph.github.desk_fix import MAX_FIX_ROUNDS
+    await env.db.put_desk_issue("o__r", n, state="testing", fix_round=MAX_FIX_ROUNDS)
+    repo, row = await env.db.get_github_repo("o__r"), await env.db.get_desk_issue("o__r", n)
+    await env.desk.tester.failed_round(env.gh, repo, row, "me", what="still broken", where="locally")
+
+
+async def test_three_given_up_fixes_in_a_row_stop_new_fixes_and_hunts(env):
+    from glyph.github.desk_fix import BRAKE_AFTER
+    await env.db.set_desk("o__r", mode="fix", scope="all", branch="beta", project_id="p1", hunt=True)
+    hunted = []
+
+    async def next_hunt(mgr, repos):
+        hunted.append([r["slug"] for r in repos])
+    env.desk.hunt.next = next_hunt
+    for n in range(1, BRAKE_AFTER + 1):
+        env.gh.add_issue(n)
+        await _give_up(env, n)
+    await _queue_fix(env, 9)
+    await run(env, 2)
+    assert await state(env, 9) == "queued-fix" and not env.engine.runs      # it waits, nothing is lost
+    assert hunted and all(slugs == [] for slugs in hunted)
+    assert "9" not in str(env.gh.comments.get(9) or "")                    # and the issue is told nothing
+
+
+async def test_choosing_the_setting_again_releases_the_brake(env):
+    for n in (1, 2, 3):
+        env.gh.add_issue(n)
+        await _give_up(env, n)
+    await env.db.set_desk("o__r", mode="fix", scope="all", branch="beta", project_id="p1")
+    await _queue_fix(env, 9)
+    await run(env)
+    assert await run_kinds(env) == ["fix"]
+
+
+async def test_a_fix_that_makes_it_starts_the_count_again(env):
+    for n in (1, 2):
+        env.gh.add_issue(n)
+        await _give_up(env, n)
+    real_tester(env)
+    await _queue_fix(env, 5)
+    await run(env)
+    assert await state(env, 5) in ("shipped", "closed")
+    assert (await env.db.get_github_repo("o__r"))["desk_failures"] == 0
+
+
+async def test_a_fix_nobody_could_test_leaves_the_count_alone(env):
+    env.gh.add_issue(1)
+    await _give_up(env, 1)
+    real_tester(env)
+    env.outcome.suite = SuiteResult(untested="no result")
+    await _queue_fix(env, 5)
+    await run(env)
+    assert await state(env, 5) == "proposed"
+    assert (await env.db.get_github_repo("o__r"))["desk_failures"] == 1

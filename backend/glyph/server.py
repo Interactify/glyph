@@ -9709,6 +9709,7 @@ async def project_desk(project_id: str):
     last run (`app`) and why a stopped issue stopped — the environment's trouble is shown here, never
     in the issue. The pass and `app` are memory only: after a restart a repository reads "not checked
     yet" until the next pass."""
+    from glyph.github.desk_fix import braked
     db = app.state.db
     desk = getattr(app.state, "issue_desk", None)
     passes = getattr(desk, "passes", {}) if desk is not None else {}
@@ -9735,6 +9736,7 @@ async def project_desk(project_id: str):
                       "branch": repo.get("desk_branch") or "", "checked_at": seen.get("checked_at"),
                       "ok": seen.get("ok"), "error": seen.get("error") or "", "seen": seen.get("seen") or 0,
                       "issues": issues, "skipped": skipped,
+                      "braked": braked(repo),
                       "app": (getattr(desk, "apps", {}) if desk is not None else {}).get(slug)})
     poll = getattr(desk, "poll_seconds", None) or LLM_SETTINGS.get("github_poll_seconds", 300)
     proj = await db.get_project(project_id) or {}
@@ -9836,6 +9838,9 @@ async def trigger_repo_hunt(slug: str):
         return JSONResponse({"ok": False, "error": "no such repository"}, status_code=404)
     if repo.get("desk_mode") != "fix" or not repo.get("desk_hunt"):
         return JSONResponse({"ok": False, "error": "enable Autopilot on this repository first"}, status_code=400)
+    from glyph.github.desk_fix import braked
+    if braked(repo):
+        return {"ok": False, "error": f"{braked(repo)} fixes in a row did not pass — let Glyph go on first"}
     if not (repo.get("desk_branch") or "").strip():
         return JSONResponse({"ok": False, "error": "pick the branch Glyph works on first"}, status_code=400)
     desk = getattr(app.state, "issue_desk", None)

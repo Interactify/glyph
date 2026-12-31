@@ -19,6 +19,7 @@ from glyph.github.desk_suite import regressions
 from glyph.github.desk_report import parse_marker, render_status
 
 MAX_FIX_ROUNDS = 3
+BRAKE_AFTER = 3                    # fixes given up in a row before no new one starts (`braked`)
 MAX_OPEN = 3                       # Glyph PRs / proposals / fixes in flight per repository
 FIXING, PROPOSED, SHIPPED, FOUND = "glyph:fixing", "glyph:proposed", "glyph:shipped", "glyph:found"
 BUSY = ("fixing", "testing", "merging")
@@ -28,6 +29,14 @@ OPEN_WORK = ("proposed", "fixing", "testing", "merging")
 
 def _fence(text: str) -> str:
     return "```text\n" + (text or "").replace("```", "ˋˋˋ") + "\n```"
+
+
+def braked(repo: dict) -> int:
+    """How many fixes in a row were given up, once that is enough to stop — else 0. Then no new fix or
+    hunt starts in the repository until a person chooses its desk setting again. What is under way
+    finishes, and issues are still investigated."""
+    failures = int(repo.get("desk_failures") or 0)
+    return failures if failures >= BRAKE_AFTER else 0
 
 
 def _norm_url(url: str) -> str:
@@ -151,6 +160,10 @@ class FixStage:
         slug, n = repo["slug"], row["number"]
         try:
             await self.desk.db.put_desk_issue(slug, n, state=state, **fields)
+            if state == "needs-human":
+                await self.desk.db.count_desk_failure(slug)
+            elif state == "shipped" or (state == "proposed" and not fields.get("stopped_why")):
+                await self.desk.db.count_desk_failure(slug, failed=False)
             await self.status(mgr, repo, row, instance, state=state, heading=heading, lines=lines)
             gone = [x for x in (*remove, INVESTIGATING) if x not in add]
             await mgr.label_issue(slug, n, add=list(add) or None, remove=gone)

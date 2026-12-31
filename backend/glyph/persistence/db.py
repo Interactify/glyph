@@ -400,6 +400,8 @@ class Database:
             # person wanted fixing the issues people open apart from Glyph finding its own). Only
             # meaningful with desk_mode 'fix'; off unless chosen.
             "ALTER TABLE github_repos ADD COLUMN desk_hunt INTEGER DEFAULT 0",
+            # Fixes the desk gave up on in a row; at desk_fix.BRAKE_AFTER it starts no new ones.
+            "ALTER TABLE github_repos ADD COLUMN desk_failures INTEGER DEFAULT 0",
             "CREATE TABLE IF NOT EXISTS issue_desk (slug TEXT, number INTEGER, state TEXT DEFAULT 'queued', "
             "round INTEGER DEFAULT 0, last_comment_id INTEGER DEFAULT 0, session_id TEXT DEFAULT '', "
             "updated_at REAL, PRIMARY KEY (slug, number))",
@@ -1917,8 +1919,14 @@ class Database:
                        hunt: bool = False) -> None:
         await self.conn.execute(
             "UPDATE github_repos SET desk_mode = ?, desk_scope = ?, desk_branch = ?, desk_project_id = ?, "
-            "desk_hunt = ? WHERE slug = ?",
+            "desk_hunt = ?, desk_failures = 0 WHERE slug = ?",     # choosing the setting releases the brake
             (mode, scope, branch or "", project_id or "", int(bool(hunt) and mode == "fix"), slug))
+        await self.conn.commit()
+
+    async def count_desk_failure(self, slug: str, *, failed: bool = True) -> None:
+        """One more fix given up in a row, or (`failed=False`) one that made it: the count starts again."""
+        await self.conn.execute("UPDATE github_repos SET desk_failures = " +
+                                ("COALESCE(desk_failures, 0) + 1" if failed else "0") + " WHERE slug = ?", (slug,))
         await self.conn.commit()
 
     async def list_desk_repos(self) -> list[dict]:

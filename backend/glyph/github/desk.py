@@ -27,7 +27,7 @@ import time
 import traceback
 
 from glyph.github.desk_checkout import DeskCheckoutError, desk_checkout, prepare_dependencies
-from glyph.github.desk_fix import FIXING, FOUND, PROPOSED, SHIPPED, FixStage
+from glyph.github.desk_fix import FIXING, FOUND, PROPOSED, SHIPPED, FixStage, braked
 from glyph.github.desk_policy import WRITE_PERMISSIONS
 from glyph.github.desk_report import Checked, check_report, parse_marker, render_claim, render_comment
 
@@ -305,7 +305,7 @@ class IssueDesk:
                     self._start_job(self.beta.run(mgr, repo, row, instance))
                     return
         for repo in repos:
-            if repo.get("desk_mode") != "fix":
+            if repo.get("desk_mode") != "fix" or braked(repo):
                 continue
             rows = await self.db.list_desk_issues(repo["slug"], state="queued-fix")
             for row in sorted(rows, key=lambda r: r["number"]):
@@ -328,7 +328,7 @@ class IssueDesk:
                     self._start_job(self._investigate(mgr, repo, row, claim, instance))
                     return
         # Nothing waits: Glyph looks for bugs itself — one part, on beta, as its own ordinary user.
-        job = await self.hunt.next(mgr, repos)
+        job = await self.hunt.next(mgr, [r for r in repos if not braked(r)])
         if job is not None:
             self._start_job(self.hunt.run(mgr, *job, instance))
 

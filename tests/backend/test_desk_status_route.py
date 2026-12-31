@@ -101,3 +101,23 @@ def test_the_environment_and_a_stop_reason_are_shown_here_and_the_setting_saves(
         assert client.get("/api/projects/p1/desk").json()["start_containers"] is True
         proj = client.portal.call(server.app.state.db.get_project, "p1")
         assert proj["desk_start_containers"] == 1
+
+
+def test_it_says_when_the_brake_is_on_and_the_setting_releases_it(monkeypatch, tmp_path):
+    with _client(monkeypatch, tmp_path) as client:
+        db = server.app.state.db
+
+        async def three():
+            await _setup(db)
+            await db.set_desk("o__api", mode="fix", scope="all", branch="beta", project_id="p1", hunt=True)
+            for _ in range(3):
+                await db.count_desk_failure("o__api")
+        client.portal.call(three)
+
+        def braked():
+            return client.get("/api/projects/p1/desk").json()["repos"][0]["braked"]
+        assert braked() == 3
+        assert client.post("/api/github/repos/o__api/hunts/now").json()["ok"] is False
+        client.put("/api/github/repos/o__api/desk", json={"mode": "autopilot", "scope": "all", "branch": "beta",
+                                                          "project_id": "p1"})
+        assert braked() == 0

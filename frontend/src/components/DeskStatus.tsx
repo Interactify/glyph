@@ -120,6 +120,19 @@ function DeskRepo({ r, minutes, pollSeconds, projectId, startContainers, onOpenS
     : !r.ok ? <span className="text-[var(--warn)]">GitHub read failed at {clock(r.checked_at)}: {r.error}</span>
       : late ? <span className="text-[var(--warn)]">last checked {new Date(r.checked_at * 1000).toLocaleString()} — not since</span>
         : <span className="text-[var(--faint)]">checked {clock(r.checked_at)}</span>
+  const [released, setReleased] = useState(false)
+  const [failed, setFailed] = useState('')
+  useEffect(() => { if (!r.braked) setReleased(false) }, [r.braked])     // it may stop again later
+  // Choosing the same setting again is what releases the brake (db.set_desk).
+  const goOn = async () => {
+    setFailed('')
+    try {
+      const res = await api.setDesk(r.slug, { mode: r.mode === 'fix' && r.hunt ? 'autopilot' : r.mode,
+        scope: r.scope, branch: r.branch, project_id: projectId })
+      if (res.ok) setReleased(true)
+      else setFailed(res.error || 'Glyph refused')
+    } catch { setFailed('Glyph did not answer') }
+  }
   // "Nothing for Glyph" only after a read that worked — never over a failure or before the first one.
   const quiet = r.ok === true && r.issues.length === 0 && r.skipped.length === 0
   return (
@@ -127,6 +140,13 @@ function DeskRepo({ r, minutes, pollSeconds, projectId, startContainers, onOpenS
       <div className="sys text-[11px] text-[var(--muted)]">
         Issue desk · {name} · {r.mode === 'fix' && r.hunt ? 'Autopilot' : MODE_WORDS[r.mode] ?? r.mode} → {r.branch || '-'} · {read}
       </div>
+      {!!r.braked && !released && (
+        <div className="flex items-center gap-2 text-[var(--warn)]" data-desk-brake="">
+          <span>{r.braked} fixes in a row did not pass, so Glyph starts no new ones here.{failed && ` ${failed}.`}</span>
+          <button type="button" className="ml-auto shrink-0 text-[var(--accent)] hover:underline"
+                  onClick={goOn}>Let Glyph go on</button>
+        </div>
+      )}
       {r.issues.map((i) => (
         <IssueLine key={i.number} i={i} mode={r.mode} projectId={projectId} onOpenSession={onOpenSession} />
       ))}
