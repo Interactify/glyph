@@ -996,6 +996,7 @@ class Database:
         from glyph.persistence.videos import delete_session_videos
         delete_session_videos(id)       # and the session's own copies of its videos
         await self.conn.execute("DELETE FROM tool_events WHERE session_id = ?", (id,))
+        await self.conn.execute("DELETE FROM delegation WHERE session_id = ?", (id,))
         await self.conn.execute("DELETE FROM session_context WHERE session_id = ?", (id,))
         await self.conn.execute("DELETE FROM messages WHERE session_id = ?", (id,))
         await self.conn.execute("DELETE FROM queue_item WHERE session_id = ?", (id,))
