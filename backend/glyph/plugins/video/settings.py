@@ -15,7 +15,7 @@ def load(saved, settings: dict) -> None:
 
 def apply(body, settings: dict) -> None:
     # None = a client that does not know the field (a frontend or CLI older than video): keep what
-    # is stored. `image_gen_enabled: bool = False` resets on omit; this one must not.
+    # is stored.
     if getattr(body, "video_gen_enabled", None) is not None:
         settings["video_gen_enabled"] = bool(body.video_gen_enabled)
 
