@@ -655,8 +655,8 @@ def _first_turn_content(task: str, attachments: dict | None, refer_files: bool =
     attachments the content stays a plain string (unchanged behaviour). The existing
     `_strip_images` fallback covers non-vision models / context overflow.
 
-    `refer_files`: a tool that takes an attached image by reference is in this run (the video
-    tool's `image`); only then is each image's `attachment:` reference named."""
+    `refer_files`: an image or video tool that takes an attached file by reference is in this
+    run; only then is each image's `attachment:` reference named."""
     if not attachments:
         return task
     text = task
@@ -666,7 +666,7 @@ def _first_turn_content(task: str, attachments: dict | None, refer_files: bool =
     if not images:
         return text
     for img in images if refer_files else ():
-        # Seen is not reachable: a tool given an image (video's `image`) needs a name for it.
+        # Seen is not reachable: a tool given an image (image edit or video's `image`) needs a name.
         if img.get("ref"):
             text += f"\n\n--- Attached image: {img['name']}, as {img['ref']} ---"
     content = [{"type": "text", "text": text}]
@@ -1936,7 +1936,8 @@ async def _run_agent(task: str, llm, registry: ToolRegistry, emit: Emit,
     messages.extend(history or [])  # prior turns so follow-ups have context
     _refer = getattr(registry, "get", None)
     messages.append({"role": "user", "content": _first_turn_content(
-        task, attachments, refer_files=bool(_refer and _refer("video") is not None))})
+        task, attachments, refer_files=bool(
+            _refer and (_refer("image") is not None or _refer("video") is not None)))})
     _fold_head = len(messages)   # a fold keeps everything up to and including the task
 
     # Per-run recall store: full tool results spill here (id -> {summary, result}) so compaction

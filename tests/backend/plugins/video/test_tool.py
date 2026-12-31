@@ -848,7 +848,9 @@ async def test_a_file_that_grows_past_20_mb_is_still_refused(tool, router, proje
     assert router.requests == []
 
 
-async def test_the_first_turn_names_an_attached_image_only_when_the_video_tool_is_there(tmp_path, monkeypatch):
+@pytest.mark.parametrize("media_tool", ["image", "video"])
+async def test_the_first_turn_names_an_attached_image_when_an_attachment_aware_media_tool_is_there(
+        media_tool, tmp_path, monkeypatch):
     from glyph.documents import attachments
     monkeypatch.setattr(config, "GLYPH_HOME", str(tmp_path / "home"))
     h = attachments.save_attachment("s1", "still.png", png())
@@ -856,15 +858,19 @@ async def test_the_first_turn_names_an_attached_image_only_when_the_video_tool_i
 
     async def first_turn(registry):
         llm = _Scripted([AssistantTurn(content="done", tool_calls=[])])
-        msgs = await run_agent("animate it", llm, registry, lambda e: None,
+        msgs = await run_agent("edit it" if media_tool == "image" else "animate it",
+                               llm, registry, lambda e: None,
                                verify_before_done=False, attachments=res)
         return next(m for m in msgs if m["role"] == "user")["content"][0]["text"]
 
     class _Other(_StandIn):
         name = "files_stand_in"
 
+    class _Media(_StandIn):
+        name = media_tool
+
     assert "Attached image" not in await first_turn(ToolRegistry([_Other()]))
-    on = await first_turn(ToolRegistry([_StandIn()]))
+    on = await first_turn(ToolRegistry([_Media()]))
     assert f"as attachment:{h['id']}__still.png" in on and str(tmp_path) not in on
 
 
