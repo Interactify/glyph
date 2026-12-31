@@ -10168,10 +10168,12 @@ class NetworkBody(BaseModel):
 @app.put("/api/auth/network")
 async def set_network(body: NetworkBody, request: Request):
     from glyph.auth import peer_is_loopback
-    from glyph.phone.proxied import is_proxied
-    if ((body.enabled and LLM_SETTINGS["network_access"] or is_proxied(request.scope))
-            and not peer_is_loopback(request)):
-        return JSONResponse({"ok": False, "error": "can only be changed locally"}, status_code=403)
+    # This route is exempt from the general auth middleware so local users can change the setting.
+    # Both enabling and disabling require a local peer or a valid session; otherwise a LAN caller
+    # could disable authentication and then use the still-bound listener without a login.
+    if not peer_is_loopback(request) and not _valid_session(request.cookies.get("glyph_session")):
+        return JSONResponse({"ok": False, "error": "can only be changed locally or with an authenticated session"},
+                            status_code=403)
     if body.enabled and not (LLM_SETTINGS["auth_username"] and LLM_SETTINGS["auth_password_hash"]):
         return JSONResponse({"ok": False, "error": "set username and password first"}, status_code=400)
     LLM_SETTINGS["network_access"] = bool(body.enabled)
