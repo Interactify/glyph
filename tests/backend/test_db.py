@@ -1,3 +1,5 @@
+import pytest
+
 from glyph.persistence.db import Database
 
 
@@ -170,3 +172,21 @@ async def test_tool_event_delegation_id_persists_and_reads_back():
     assert [r["id"] for r in rows] == ["t1"]
 
 
+@pytest.mark.parametrize("delete_target", ["session", "project"])
+async def test_deleting_a_session_or_project_removes_its_delegations(delete_target):
+    d = await Database.connect(":memory:")
+    await d.create_project("p1", "P1")
+    await d.create_project("p2", "P2")
+    await d.create_session("s1", "p1", "delete")
+    await d.create_session("s2", "p2", "keep")
+    await d.add_delegation("d1", "s1", None, "delete me")
+    await d.add_delegation("d2", "s2", None, "keep me")
+
+    if delete_target == "session":
+        await d.delete_session("s1")
+    else:
+        await d.delete_project("p1")
+
+    assert await d.list_delegations("s1") == []
+    assert await d.get_delegation("d1") is None
+    assert [row["id"] for row in await d.list_delegations("s2")] == ["d2"]
