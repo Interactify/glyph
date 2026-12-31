@@ -8881,8 +8881,8 @@ class SettingsBody(BaseModel):
     search_browser_url: str | None = None
     #: The masked value GET returns (`_KEY_MASK`) also means "keep the stored key"; "" clears it.
     brave_api_key: str | None = None
-    image_gen_enabled: bool = False
-    # None = a client older than video: the stored value is kept (plugins/video/settings.py).
+    # None = a client older than image/video: the stored value is kept.
+    image_gen_enabled: bool | None = None
     video_gen_enabled: bool | None = None
     godot_backend: Literal["both", "fennara", "cli"] = "both"
     godot_editor_autorestart: bool = True
