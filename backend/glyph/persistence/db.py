@@ -1158,12 +1158,15 @@ class Database:
         await self.conn.execute("DELETE FROM messages WHERE id = ?", (id,))
         await self.conn.commit()
 
-    async def truncate_session_from(self, session_id: str, message_id: str) -> None:
+    async def truncate_session_from(self, session_id: str, message_id: str) -> bool:
         """Delete the given message and everything after it in the session."""
-        cur = await self.conn.execute("SELECT rowid FROM messages WHERE id = ?", (message_id,))
+        cur = await self.conn.execute(
+            "SELECT rowid FROM messages WHERE id = ? AND session_id = ?",
+            (message_id, session_id),
+        )
         row = await cur.fetchone()
         if not row:
-            return
+            return False
         await self.conn.execute(
             "DELETE FROM messages WHERE session_id = ? AND rowid >= ?",
             (session_id, row["rowid"]),
@@ -1172,17 +1175,21 @@ class Database:
         # removed turns said and ran; kept, it would put them back in front of the model.
         await self.conn.execute("DELETE FROM session_context WHERE session_id = ?", (session_id,))
         await self.conn.commit()
+        return True
 
     async def branch_session(self, src_id: str, message_id: str, new_id: str,
-                             title: str) -> None:
+                             title: str) -> bool:
         """Create a new session copying messages up to and including message_id."""
         src = await self.get_session(src_id)
         if not src:
-            return
-        cur = await self.conn.execute("SELECT rowid FROM messages WHERE id = ?", (message_id,))
+            return False
+        cur = await self.conn.execute(
+            "SELECT rowid FROM messages WHERE id = ? AND session_id = ?",
+            (message_id, src_id),
+        )
         row = await cur.fetchone()
         if not row:
-            return
+            return False
         await self.create_session(new_id, src["project_id"], title,
                                   started_by="person", listed=True)
         cur2 = await self.conn.execute(
@@ -1202,6 +1209,7 @@ class Database:
                 folded.append(new_mid)     # and a row folded into a summary stays folded
         if folded:
             await self.fold_messages(folded)
+        return True
 
     async def get_messages(self, session_id: str) -> list[dict]:
         cur = await self.conn.execute(

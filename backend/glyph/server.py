@@ -8377,7 +8377,9 @@ class TruncateBody(BaseModel):
 
 @app.post("/api/sessions/{session_id}/truncate")
 async def truncate_session(session_id: str, body: TruncateBody):
-    await app.state.db.truncate_session_from(session_id, body.message_id)
+    truncated = await app.state.db.truncate_session_from(session_id, body.message_id)
+    if not truncated:
+        return JSONResponse({"error": "Message not found in session"}, status_code=404)
     return {"ok": True}
 
 
@@ -8386,7 +8388,9 @@ async def branch_session(session_id: str, body: TruncateBody):
     src = await app.state.db.get_session(session_id)
     title = (src["title"] if src else "Session") + " (branch)"
     new_id = uuid.uuid4().hex
-    await app.state.db.branch_session(session_id, body.message_id, new_id, title)
+    branched = await app.state.db.branch_session(session_id, body.message_id, new_id, title)
+    if not branched:
+        return JSONResponse({"error": "Message not found in session"}, status_code=404)
     # The copy is the person's and listed (db.branch_session), so every sidebar must hear of it.
     await _broadcast_open_chat_added(new_id)
     return {"id": new_id}
