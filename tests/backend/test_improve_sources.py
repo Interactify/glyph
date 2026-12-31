@@ -154,3 +154,53 @@ async def test_real_run_command_wired_into_real_scan_fails_a_missing_binary_corr
     run = await sources.scan(str(tmp_path), {"bugfix"}, server._run_command)
     assert "bugfix" in run.failed
     assert "bugfix" not in run.ran
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("output", [
+    "",
+    "not json",
+    json.dumps({"error": "registry unreachable"}),
+    json.dumps({"vulnerabilities": {"lodash": "not-a-dict"}}),
+])
+async def test_unreadable_npm_audit_is_unverified_not_clean(tmp_path, output):
+    (tmp_path / "package.json").write_text("{}")
+
+    async def failed_audit(argv, cwd):
+        return output
+
+    run = await scan(str(tmp_path), {"dependencies"}, failed_audit)
+    assert "dependencies" not in run.ran
+    assert "dependencies" in run.failed
+    assert run.findings == []
+
+
+@pytest.mark.asyncio
+async def test_clean_npm_audit_is_still_verified(tmp_path):
+    (tmp_path / "package.json").write_text("{}")
+
+    async def clean_audit(argv, cwd):
+        return json.dumps({"vulnerabilities": {}})
+
+    run = await scan(str(tmp_path), {"dependencies"}, clean_audit)
+    assert "dependencies" in run.ran
+    assert "dependencies" not in run.failed
+
+
+@pytest.mark.asyncio
+async def test_nonzero_scanner_exit_is_unverified_not_clean(tmp_path, monkeypatch):
+    """The production runner must preserve a failing exit status for scan(), without changing its
+    string-like result for the many other callers that only need stdout."""
+    from glyph import server
+    from glyph.improve import sources
+
+    (tmp_path / "package.json").write_text("{}")
+    npm = next(sc for sc in sources.SCANNERS if sc.tool == "npm-audit")
+    monkeypatch.setattr(
+        npm, "command",
+        ["/bin/sh", "-c", "printf '%s' '{\"vulnerabilities\":{}}'; exit 7"])
+    run = await sources.scan(str(tmp_path), {"dependencies"}, server._run_command)
+    assert "dependencies" not in run.ran
+    assert "dependencies" in run.failed
+    assert "exit" in run.failed["dependencies"]
+    assert run.findings == []

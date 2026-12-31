@@ -92,6 +92,28 @@ def parse_npm_audit(stdout: str) -> list[Finding]:
     return out
 
 
+def _parse_npm_audit_result(stdout: str) -> list[Finding]:
+    """Parse npm's result, rejecting envelopes that do not describe an audit at all.
+
+    The public parser deliberately keeps its total, list-returning behaviour for callers that just
+    want findings.  The scanner path needs a stronger contract: an empty response, malformed JSON,
+    or an error object is not evidence that the project has no vulnerabilities.  Raising here lets
+    both scan() variants distinguish that case from a valid response with an empty vulnerabilities
+    mapping.
+    """
+    try:
+        data = json.loads(stdout)
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise ValueError("npm audit returned unreadable JSON") from exc
+    if not isinstance(data, dict):
+        raise ValueError("npm audit returned no readable audit result")
+    vulnerabilities = data.get("vulnerabilities")
+    if (not isinstance(vulnerabilities, dict)
+            or any(not isinstance(v, dict) for v in vulnerabilities.values())):
+        raise ValueError("npm audit returned no readable vulnerabilities result")
+    return parse_npm_audit(stdout)
+
+
 _MIN_VERSION = re.compile(r">=\s*(\d+(?:\.\d+)*)")
 
 
@@ -323,7 +345,7 @@ SCANNERS: list[Scanner] = [
     # (npm audit misbehaves without package-lock.json), and `pnpm audit` for pnpm projects.
     Scanner("dependencies", "npm-audit",
             lambda wd: _has(wd, "package-lock.json", "package.json") and not _has(wd, "pnpm-lock.yaml", "yarn.lock"),
-            ["npm", "audit", "--json"], lambda stdout, root=None: parse_npm_audit(stdout)),
+            ["npm", "audit", "--json"], lambda stdout, root=None: _parse_npm_audit_result(stdout)),
     Scanner("dependencies", "pnpm-audit", lambda wd: _has(wd, "pnpm-lock.yaml"),
             ["pnpm", "audit", "--json"], lambda stdout, root=None: parse_pnpm_audit(stdout)),
     Scanner("dependencies", "yarn-audit", lambda wd: _has(wd, "yarn.lock"),
@@ -335,6 +357,20 @@ SCANNERS: list[Scanner] = [
     Scanner("performance", "ruff-perf", lambda wd: _has(wd, "pyproject.toml", "setup.py", "requirements.txt"),
             ["ruff", "check", ".", "--select", "PERF", "--output-format=json"], parse_ruff),
 ]
+
+
+class CommandFailed(str):
+    """Stdout from a command that exited unsuccessfully, retaining its exit status.
+
+    This is a string subclass so existing callers that only consume stdout see the same value as
+    before.  Scanner code can recognise the marker and must not interpret its output as a clean (or
+    otherwise successful) scan.
+    """
+
+    def __new__(cls, output: str, returncode: int):
+        obj = super().__new__(cls, output)
+        obj.returncode = returncode
+        return obj
 
 
 class TimedOut(str):
@@ -367,6 +403,9 @@ class ScanRun:
     nobody touched gets certified, delivered, and reported as verified. Nothing could tell the two
     apart, so nothing did.
 
+    A non-zero exit reaches this split as `CommandFailed` (above), which `scan()` likewise maps to
+    `failed` instead of parsing its stdout as a successful result.
+
     A TIMEOUT reaches this split as `TimedOut` (above), which `scan()` maps to `failed`. It used
     not to: `_run_command` returned a bare `""`, only exceptions were routed, and a timed-out
     scanner landed in `ran` with zero findings — contradicting the sentence naming "a 120s timeout"
@@ -396,6 +435,11 @@ async def scan(working_dir: str, categories: set[str],
             stdout = await run_command(sc.command, working_dir)
         except Exception as exc:
             out.failed.setdefault(sc.category, f"`{sc.command[0]}` could not run: {exc}")
+            continue
+        if isinstance(stdout, CommandFailed):
+            out.failed.setdefault(
+                sc.category,
+                f"`{sc.command[0]}` exited with status {stdout.returncode}, so nothing was checked")
             continue
         if isinstance(stdout, TimedOut):
             # A scanner that was killed for running too long did not answer, so this category is
@@ -439,6 +483,8 @@ async def run_scanners(working_dir: str, categories: set[str],
             stdout = await run_command(sc.command, working_dir)
         except Exception:
             continue                        # tool not installed / failed → skip, never fatal
+        if isinstance(stdout, CommandFailed):
+            continue                        # a failing command's stdout is not scan evidence
         try:
             parsed = sc.parse(stdout, root=working_dir) if sc.needs_root else sc.parse(stdout)
         except Exception:
