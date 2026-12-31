@@ -44,6 +44,12 @@ def _safe_name(filename: str) -> str:
     return os.path.basename(filename or "file").replace("/", "_").replace("\\", "_")
 
 
+def _is_plain_filename(value: object) -> bool:
+    """Whether value is one filename, never a path (on either POSIX or Windows)."""
+    return (isinstance(value, str) and bool(value) and value not in {".", ".."}
+            and "/" not in value and "\\" not in value and not os.path.splitdrive(value)[0])
+
+
 def save_attachment(session_id: str, filename: str, data: bytes) -> dict:
     """Persist one dropped file and (for documents) extract its text.
 
@@ -97,6 +103,10 @@ def resolve_attachments(session_id: str, ids: list[str]) -> dict:
     texts: list[dict] = []
     images: list[dict] = []
     for aid in ids or []:
+        # IDs are client-supplied. Never let one turn a filename into a path outside this
+        # conversation's directory; generated IDs are plain hex names and cannot contain '..'.
+        if not _is_plain_filename(aid) or ".." in aid:
+            continue
         meta_path = os.path.join(d, f"{aid}.meta.json")
         if not os.path.exists(meta_path):
             continue
@@ -106,6 +116,9 @@ def resolve_attachments(session_id: str, ids: list[str]) -> dict:
         except Exception:
             continue
         name = meta.get("name", "attachment")
+        # The image's original filename is also used to locate its bytes.
+        if not _is_plain_filename(name):
+            continue
         if meta.get("kind") == "text":
             try:
                 with open(os.path.join(d, f"{aid}.txt"), encoding="utf-8") as fh:

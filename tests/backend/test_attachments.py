@@ -61,6 +61,19 @@ def test_resolve_missing_ids_never_raise():
     assert a.resolve_attachments("nope", ["x", "y"]) == {"texts": [], "images": []}
 
 
+def test_resolve_rejects_ids_outside_the_current_conversation():
+    other = a.save_attachment("other", "secret.txt", b"OTHER CONVERSATION SECRET")
+    assert other["ok"]
+    traversal_ids = [
+        f"../other/{other['id']}",
+        f"..\\other\\{other['id']}",
+        f"folder/{other['id']}",
+        f"folder\\{other['id']}",
+        "..",
+    ]
+    assert a.resolve_attachments("current", traversal_ids) == {"texts": [], "images": []}
+
+
 # ── first-turn injection (loop._first_turn_content) ──
 
 def test_first_turn_plain_string_without_attachments():
