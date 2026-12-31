@@ -161,6 +161,11 @@ class GithubTool(Tool):
             if args.action == "pr_status":
                 return await self.manager.pr_status(args.slug)
             if args.action == "push":
+                if args.branch is not None:
+                    from glyph.github.manager import push_refspec_error
+                    error = push_refspec_error(args.branch)
+                    if error:
+                        return {"ok": False, "error": error}
                 # Never merge around a PR: landing its head on its base by push leaves the PR open
                 # and GitHub's record wrong. Checked before the gate — nobody is asked to approve it.
                 around = await self.manager.pr_merged_around(args.slug, args.branch)

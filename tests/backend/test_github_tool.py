@@ -39,6 +39,17 @@ async def test_push_fails_closed_when_approver_is_unwired():
     assert t.manager.pushed is None                 # never pushed
 
 
+async def test_push_rejects_an_option_like_branch_before_approval():
+    t = GithubTool(); t.manager = FakeManager()
+    approver = RecordingApprover(True); t.approver = approver
+
+    out = await t.run(GithubArgs(action="push", slug="a__b", branch="--mirror"))
+
+    assert out["ok"] is False and "invalid" in out["error"].lower()
+    assert t.manager.pushed is None
+    assert approver.calls == []
+
+
 async def test_status_is_not_gated():
     t = GithubTool(); t.manager = FakeManager()
     t.approver = lambda slug, action, detail: _false()
