@@ -330,6 +330,25 @@ class Scanner:
     command: list[str]
     parse: Callable[..., list[Finding]]
     needs_root: bool = True     # parser takes root= kwarg
+    #: exit codes that mean "ran, and found something" (2 is ruff's, bandit's and pip-audit's own error)
+    found_codes: frozenset[int] = frozenset({1})
+
+
+def _read_scan(sc: Scanner, stdout: str, working_dir: str) -> list[Finding]:
+    """The findings in one scanner's answer. Raises when the scanner did not answer: an unsuccessful
+    exit counts only when its code means "found something" AND there are findings to show for it."""
+    code = stdout.returncode if isinstance(stdout, CommandFailed) else 0
+    if code and code not in sc.found_codes:
+        raise ValueError(f"exited with status {code}, so nothing was checked")
+    try:
+        parsed = sc.parse(stdout, root=working_dir) if sc.needs_root else sc.parse(stdout)
+    except Exception as exc:
+        raise ValueError(f"produced nothing readable: {exc}") from exc
+    if code and not parsed:
+        raise ValueError(f"exited with status {code} and named no finding, so nothing was checked")
+    for f in parsed:
+        f.category = sc.category        # the scanner's category is authoritative (parse_ruff hardcodes bugfix)
+    return parsed
 
 
 def _has(working_dir: str, *names: str) -> bool:
@@ -349,7 +368,8 @@ SCANNERS: list[Scanner] = [
     Scanner("dependencies", "pnpm-audit", lambda wd: _has(wd, "pnpm-lock.yaml"),
             ["pnpm", "audit", "--json"], lambda stdout, root=None: parse_pnpm_audit(stdout)),
     Scanner("dependencies", "yarn-audit", lambda wd: _has(wd, "yarn.lock"),
-            ["yarn", "audit", "--json"], lambda stdout, root=None: parse_yarn_audit(stdout)),
+            ["yarn", "audit", "--json"], lambda stdout, root=None: parse_yarn_audit(stdout),
+            found_codes=frozenset(range(1, 32))),      # classic yarn adds up the severities it found
     Scanner("dependencies", "pip-audit", lambda wd: _has(wd, "requirements.txt", "pyproject.toml"),
             ["pip-audit", "--format=json"], lambda stdout, root=None: parse_pip_audit(stdout)),
     # performance = ruff's PERF ruleset (perflint) — concrete, deterministic perf anti-patterns.
@@ -363,8 +383,8 @@ class CommandFailed(str):
     """Stdout from a command that exited unsuccessfully, retaining its exit status.
 
     This is a string subclass so existing callers that only consume stdout see the same value as
-    before.  Scanner code can recognise the marker and must not interpret its output as a clean (or
-    otherwise successful) scan.
+    before.  Scanner code can recognise the marker and must not interpret its output as a clean scan;
+    linters and audits also exit unsuccessfully when they FIND something (`Scanner.found_codes`).
     """
 
     def __new__(cls, output: str, returncode: int):
@@ -403,8 +423,8 @@ class ScanRun:
     nobody touched gets certified, delivered, and reported as verified. Nothing could tell the two
     apart, so nothing did.
 
-    A non-zero exit reaches this split as `CommandFailed` (above), which `scan()` likewise maps to
-    `failed` instead of parsing its stdout as a successful result.
+    A non-zero exit reaches this split as `CommandFailed` (above). It is a result when the code means
+    "found something" and there are findings to show; otherwise it is `failed` too (`_read_scan`).
 
     A TIMEOUT reaches this split as `TimedOut` (above), which `scan()` maps to `failed`. It used
     not to: `_run_command` returned a bare `""`, only exceptions were routed, and a timed-out
@@ -436,11 +456,6 @@ async def scan(working_dir: str, categories: set[str],
         except Exception as exc:
             out.failed.setdefault(sc.category, f"`{sc.command[0]}` could not run: {exc}")
             continue
-        if isinstance(stdout, CommandFailed):
-            out.failed.setdefault(
-                sc.category,
-                f"`{sc.command[0]}` exited with status {stdout.returncode}, so nothing was checked")
-            continue
         if isinstance(stdout, TimedOut):
             # A scanner that was killed for running too long did not answer, so this category is
             # UNVERIFIED — the same standing as a missing binary, and the opposite of a clean
@@ -451,12 +466,10 @@ async def scan(working_dir: str, categories: set[str],
             out.failed.setdefault(sc.category, f"`{sc.command[0]}` timed out, so nothing was checked")
             continue
         try:
-            parsed = sc.parse(stdout, root=working_dir) if sc.needs_root else sc.parse(stdout)
-        except Exception as exc:
-            out.failed.setdefault(sc.category, f"`{sc.command[0]}` produced nothing readable: {exc}")
+            parsed = _read_scan(sc, stdout, working_dir)
+        except ValueError as exc:
+            out.failed.setdefault(sc.category, f"`{sc.command[0]}` {exc}")
             continue
-        for f in parsed:
-            f.category = sc.category
         out.findings.extend(parsed)
         out.ran.add(sc.category)
         out.failed.pop(sc.category, None)     # one working scanner is enough for this category
@@ -483,13 +496,9 @@ async def run_scanners(working_dir: str, categories: set[str],
             stdout = await run_command(sc.command, working_dir)
         except Exception:
             continue                        # tool not installed / failed → skip, never fatal
-        if isinstance(stdout, CommandFailed):
-            continue                        # a failing command's stdout is not scan evidence
         try:
-            parsed = sc.parse(stdout, root=working_dir) if sc.needs_root else sc.parse(stdout)
-        except Exception:
-            continue
-        for f in parsed:
-            f.category = sc.category        # the scanner's category is authoritative (parse_ruff hardcodes bugfix)
+            parsed = _read_scan(sc, stdout, working_dir)
+        except ValueError:
+            continue                        # the scanner did not answer → skip, never fatal
         findings.extend(parsed)
     return findings

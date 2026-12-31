@@ -114,6 +114,8 @@ SAY = {
     "stream_lost": "Lost the server's event stream — reconnecting…",
     "stream_back": "Reconnected.",
     "failed": "{what} failed: {error}",
+    "maybe_sent": ("No clear answer from the server: {error}. It may have taken the message — look "
+                   "for a reply here before you send it again."),
     "resume_hint": "Resume this session with:  glyph --resume {sid}",
     "project": "project · {name}",
     "gone": "no longer asked",
@@ -1268,6 +1270,8 @@ class SessionApp:
         try:
             answer = await self.api.post(f"/api/sessions/{self.session_id}/tasks", body)
         except httpx.HTTPError as e:
+            if not _never_taken(e):    # its run may be going: the conversation stays
+                return failed(SAY["maybe_sent"].format(error=e or type(e).__name__))
             await rollback()
             return failed(SAY["failed"].format(what="Sending", error=e))
         refused = _refusal(answer)
@@ -2288,6 +2292,17 @@ _SAID = "_cli_line"        # a backlogged line of the loop's own
 def _on_off(arg: str) -> bool | None:
     """`on` / `off` → True / False; anything else → None (the caller says how)."""
     return {"on": True, "off": False}.get(arg.strip().lower())
+
+
+def _never_taken(e: Exception) -> bool:
+    """Did this failed POST certainly leave nothing on the server? Only when no connection was made,
+    or when the server itself answered with an error: queueing is the last thing it does. A timeout
+    or a dropped connection says nothing, and neither does a proxy's 502, 503 or 504."""
+    import httpx
+    if isinstance(e, httpx.HTTPStatusError):
+        return e.response.status_code not in (502, 503, 504)
+    return isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout,
+                          httpx.UnsupportedProtocol))
 
 
 def _refusal(answer: Any) -> str:

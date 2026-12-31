@@ -2,6 +2,8 @@
 same gate the HTTP endpoint uses), set_phase_stops paces it. Each call carries the person's own
 words and is wired ONLY on the main chat registry — a sub-agent, a review run, or an explore run
 must never be able to start or run a plan on its own initiative."""
+import pytest
+
 import glyph.agent.engine as engine_mod
 
 
@@ -111,6 +113,24 @@ async def test_plan_run_refuses_a_quote_the_person_did_not_say(tmp_path):
     assert res["ok"] is False
     assert "quote the person's words" in res["error"]
     assert called == [], "an invented quote must not reach the plan gate"
+
+
+@pytest.mark.parametrize("said,quote,ok", [
+    ("Kør planen\n nu, tak", "kør planen nu", True),         # case and line breaks are not the words
+    ("Ja!", "ja", True),                                      # a whole answer, however short
+    ("Jamen vent lidt", "ja", False),                         # a fragment of another word is not one
+    ("Kør planen", "ø", False),
+])
+async def test_plan_run_matches_the_words_not_their_spelling(tmp_path, said, quote, ok):
+    t = _wire_plan_run(tmp_path)
+
+    async def messages():
+        return [said]
+
+    async def run(text):
+        return {"ok": True}
+    t.messages_provider, t.run_plan = messages, run
+    assert (await t.run(PlanRunArgs(quote=quote)))["ok"] is ok
 
 
 async def test_plan_run_surfaces_a_non_blocked_error(tmp_path):
