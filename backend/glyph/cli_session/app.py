@@ -1217,6 +1217,30 @@ class SessionApp:
             self._draft = text                 # the next prompt starts with what was typed
             return False
 
+        created_sid: str | None = None
+        created_choices: dict | None = None
+
+        async def rollback() -> None:
+            """Remove a session created for a message the server did not accept.
+
+            Forget it locally even if the cleanup request cannot reach the server: the next
+            message must never silently adopt an empty conversation from the failed send.
+            """
+            if created_sid is None:
+                return
+            try:
+                await self.api.delete(f"/api/sessions/{created_sid}")
+            except Exception:  # noqa: BLE001 — cleanup is best-effort; local rollback is not
+                pass
+            self._choices.pop(created_sid, None)
+            if self.session_id == created_sid:
+                self._leave_session()
+                if created_choices:
+                    # The choice was made before any conversation existed; put it back for the
+                    # replacement session rather than losing it with the failed one.
+                    self._choices[""] = created_choices
+                    self._show_marks()
+
         # The stream first: a session is created only for a message that can go out, so a
         # failed send leaves no empty session behind.
         try:
@@ -1236,15 +1260,19 @@ class SessionApp:
                 return failed(SAY["failed"].format(what="Creating the session",
                                                    error=_refusal(row) or "no session came back"))
             # what was chosen before the first message is this session's: it is the same choice
-            self._choices[row["id"]] = self._choices.pop("", {})
+            created_sid = row["id"]
+            created_choices = self._choices.pop("", {})
+            self._choices[created_sid] = created_choices
             self._switch(row)
         body = self._message_body(text, fields)
         try:
             answer = await self.api.post(f"/api/sessions/{self.session_id}/tasks", body)
         except httpx.HTTPError as e:
+            await rollback()
             return failed(SAY["failed"].format(what="Sending", error=e))
         refused = _refusal(answer)
         if refused:           # 200 {"ok": false}: nothing will run, so no turn waits on it
+            await rollback()
             return failed(SAY["failed"].format(what="Sending", error=refused))
         if isinstance(answer, dict) and answer.get("answered_during_run") is True:
             # A running PLAN keeps it for its next task boundary (engine.say_to_running_plan):
