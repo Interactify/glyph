@@ -260,8 +260,11 @@ def apply_task_update(
             task.notes = notes.strip()
         msg = f"Updated task '{task.id}' → {task.status}"
 
-    # Keep milestone status coherent when tasks start moving
-    if task.status in ("in_progress", "done") and ms.status == "todo":
+    # Keep milestone status coherent when tasks start moving or unfinished
+    # work is added to (or moved back into) a completed milestone.
+    if ms.status == "done" and any(t.status in ("todo", "in_progress") for t in ms.tasks):
+        ms.status = "in_progress"
+    elif task.status in ("in_progress", "done") and ms.status == "todo":
         ms.status = "in_progress"
     plan.updated_at = time.time()
     return plan, msg
