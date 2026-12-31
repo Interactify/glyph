@@ -1,6 +1,7 @@
 """Godot/Fennara as a plugin package: its own modules moved, nothing about what it does changed."""
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 from pathlib import Path
 
@@ -55,6 +56,19 @@ def test_the_godot_settings_section_roundtrips(monkeypatch, tmp_path):
         assert reloads == ["cli"]                    # moved: reloaded once, after the new value
         got = c.get("/api/settings").json()
         assert (got["godot_backend"], got["godot_editor_autorestart"]) == ("cli", False)
+
+        # An older client round-trips the rest of GET's body but does not know these fields.
+        older_client = dict(got)
+        older_client.pop("godot_backend")
+        older_client.pop("godot_editor_autorestart")
+        assert c.put("/api/settings", json=older_client).json()["ok"]
+        got = c.get("/api/settings").json()
+        assert (got["godot_backend"], got["godot_editor_autorestart"]) == ("cli", False)
+        assert reloads == ["cli"]                    # omitted fields are kept, not reset or reloaded
+        db = c.app.state.db
+        assert asyncio.run(db.get_setting("llm_godot_backend")) == "cli"
+        assert asyncio.run(db.get_setting("llm_godot_editor_autorestart")) == ""
+
         assert c.put("/api/settings", json=got).json()["ok"]
         assert reloads == ["cli"]                    # kept "cli": not reloaded again
     server.LLM_SETTINGS.update(godot_backend="both", godot_editor_autorestart=True)   # a restart
