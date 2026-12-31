@@ -31,3 +31,34 @@ async def test_branch_copies_until_message(db):
     assert [m["content"] for m in copied] == ["msg 0", "msg 1"]
     # original untouched
     assert len(await db.get_messages("s1")) == 4
+
+
+async def test_truncate_rejects_a_message_from_another_session(db):
+    await db.create_session("s2", "p1", "Other")
+    # Put the other session's message before a new message in s1, so an unscoped lookup would
+    # truncate that later message as well.
+    await db.add_message("other-message", "s2", "user", "other")
+    await db.add_message("later-message", "s1", "user", "later")
+    before_a = await db.get_messages("s1")
+    before_b = await db.get_messages("s2")
+
+    result = await db.truncate_session_from("s1", "other-message")
+
+    assert await db.get_messages("s1") == before_a
+    assert await db.get_messages("s2") == before_b
+    assert result is False
+
+
+async def test_branch_rejects_a_message_from_another_session(db):
+    await db.create_session("s2", "p1", "Other")
+    await db.add_message("other-message", "s2", "user", "other")
+    await db.add_message("later-message", "s1", "user", "later")
+    before_a = await db.get_messages("s1")
+    before_b = await db.get_messages("s2")
+
+    result = await db.branch_session("s1", "other-message", "s3", "S (branch)")
+
+    assert await db.get_session("s3") is None
+    assert await db.get_messages("s1") == before_a
+    assert await db.get_messages("s2") == before_b
+    assert result is False
