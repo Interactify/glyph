@@ -4,6 +4,21 @@ from glyph import server
 from glyph.persistence import screenshots
 
 
+def test_screenshot_save_reduces_tool_ids_to_bare_filenames(tmp_path, monkeypatch):
+    root = tmp_path / "home" / "screenshots"
+    monkeypatch.setattr(screenshots, "_ROOT", root)
+
+    crafted_ids = (
+        ("../../outside", "outside.png"),
+        (str(tmp_path / "absolute-outside"), "absolute-outside.png"),
+    )
+    for tool_id, filename in crafted_ids:
+        assert screenshots.save_screenshot("s1", tool_id, "aGk=")
+        saved = root / "s1" / filename
+        assert saved.read_bytes() == b"hi"
+        assert screenshots.screenshot_path("s1", tool_id) == saved
+
+
 def test_screenshot_delete_does_not_follow_a_parent_session_id(tmp_path, monkeypatch):
     home = tmp_path / "home"
     root = home / "screenshots"

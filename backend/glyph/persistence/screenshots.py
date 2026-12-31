@@ -33,7 +33,8 @@ def save_screenshot(session_id: str, tool_id: str, b64: str) -> bool:
         if d is None:
             return False
         d.mkdir(parents=True, exist_ok=True)
-        (d / f"{tool_id}.png").write_bytes(base64.b64decode(b64))
+        safe = Path(tool_id).name
+        (d / f"{safe}.png").write_bytes(base64.b64decode(b64))
         return True
     except Exception:
         return False
