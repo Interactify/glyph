@@ -14,6 +14,7 @@ import sys
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
@@ -164,6 +165,47 @@ async def test_a_send_the_server_refuses_is_an_error_not_a_turn(tmp_path):
     assert "no such session" in scr.text
     assert scr.fg("no such session") == THEME.colors["error"]
     assert not working and not app.renderer.working
+
+
+@pytest.mark.parametrize("http_error", [False, True], ids=["refusal", "http-error"])
+async def test_a_failed_first_send_removes_its_empty_session(tmp_path, http_error):
+    server = FakeServer(tmp_path)
+    server.refuse_tasks = "no such session"
+    if http_error:
+        original_handler = server.handler
+        first_task = True
+
+        def handler(request):
+            nonlocal first_task
+            if first_task and request.method == "POST" and request.url.path.endswith("/tasks"):
+                first_task = False
+                original_handler(request)       # record the request and its refusal response
+                return httpx.Response(500, json={"detail": "task failed"}, request=request)
+            return original_handler(request)
+
+        server.handler = handler
+    with create_pipe_input() as pipe:
+        app = make_app(server, tmp_path, pt_input=pipe)
+
+        async def refused():
+            await until(lambda: "Sending failed:" in screen_of(app).text)
+            await at_prompt(app)
+            assert app.session_id is None
+            server.refuse_tasks = None
+            pipe.send_text("\x15")                          # clear the draft that came back
+
+        async def sent():
+            await until(lambda: len(server.posts("/tasks")) == 2)
+            await at_prompt(app)
+
+        await run_keys(app, pipe, "first\r", refused, "second\r", sent, "/exit\r")
+    task_paths = [p for m, p, _ in server.requests
+                  if m == "POST" and p.endswith("/tasks")]
+    assert len(task_paths) == 2
+    first_sid, second_sid = (p.split("/")[3] for p in task_paths)
+    assert first_sid != second_sid                       # the retry does not reuse the failed one
+    assert server.deletes(f"/api/sessions/{first_sid}") == 1
+    assert [r["id"] for r in server.sessions["p1"]] == [second_sid]
 
 
 # ---- I5: a password never becomes a message ----------------------------------------------------
