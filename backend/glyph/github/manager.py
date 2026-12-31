@@ -41,6 +41,61 @@ def parse_repo_url(url: str) -> tuple[str, str, str]:
     return owner, name, f"{owner}__{name}"
 
 
+def _valid_ref_name(ref: str, *, allow_head: bool = False) -> bool:
+    """The ref-name rules relevant to a push refspec, without invoking git.
+
+    In particular, a leading dash is not a branch/ref name: once it reaches ``git push`` after the
+    remote it is parsed as an option (``--mirror`` pushes every ref).  The other checks are the
+    git-check-ref-format rules for the characters and path components Git does not permit.
+    """
+    if not ref or ref == "@" or (ref == "HEAD" and not allow_head) or ref.startswith("-"):
+        return False
+    if ref.startswith("/") or ref.endswith(("/", ".")) or "//" in ref:
+        return False
+    if ".." in ref or "@{" in ref:
+        return False
+    if any(ord(c) < 32 or ord(c) == 127 or c in " ~^:?*[\\" for c in ref):
+        return False
+    return all(part and not part.startswith(".") and not part.endswith(".lock")
+               for part in ref.split("/"))
+
+
+def _valid_push_source(source: str, *, revision: bool) -> bool:
+    if _valid_ref_name(source, allow_head=True):
+        return True
+    if not revision or not source or source.startswith("-") or ".." in source:
+        return False
+    # With an explicit destination, git also permits a revision expression as <src> (for example
+    # HEAD~1 or master@{2}).  It is still one argv item; reject whitespace/control and ref
+    # metacharacters rather than trying to interpret revision syntax here.
+    return not any(c.isspace() or ord(c) < 32 or ord(c) == 127 or c in "?*[\\" for c in source)
+
+
+def push_refspec_error(refspec) -> str | None:
+    """Return an error for a value that is not a safe push refspec, or None when it is valid.
+
+    A push accepts ``[+]src[:dst]``.  The destination, when present, must be a ref name; the source
+    may additionally be a revision expression.  Empty source/destination have git's deletion/no-op
+    meanings.  Checking this before argv construction keeps option-like input out of ``git push``.
+    """
+    if not isinstance(refspec, str) or not refspec:
+        return f"invalid push branch/refspec {refspec!r}"
+    spec = refspec[1:] if refspec.startswith("+") else refspec
+    if not spec or spec.startswith("-") or spec.count(":") > 1:
+        return f"invalid push branch/refspec {refspec!r}"
+    source, colon, destination = spec.partition(":")
+    if colon:
+        if not source and not destination:
+            return f"invalid push branch/refspec {refspec!r}"
+        if source and not _valid_push_source(source, revision=True):
+            return f"invalid push branch/refspec {refspec!r}"
+        if destination and not _valid_ref_name(destination):
+            return f"invalid push branch/refspec {refspec!r}"
+    elif not _valid_push_source(spec, revision=False):
+        return f"invalid push branch/refspec {refspec!r}"
+    return None
+
+
 def _en(text):
     """Text Glyph publishes on GitHub, English by construction: paragraphs that are not English are
     replaced with a plain English note (glyph.tools.english_check.english_body). The github tool
@@ -276,6 +331,9 @@ class RepoManager:
     async def push_and_open_pr(self, slug, branch, title, body, base=None) -> dict:
         """Push a local branch (e.g. improve/autopilot) to origin and open one PR from it. Used to send
         the autopilot's accumulated work to GitHub for review."""
+        error = push_refspec_error(branch)
+        if error:
+            return {"ok": False, "error": error}
         repo = await self._require(slug)
         # A base the remote does not have cannot be a PR target, and GitHub's own answer to that
         # ("Base ref must be a branch") arrives only AFTER the head branch is pushed. `open_fix_pr`
@@ -318,6 +376,9 @@ class RepoManager:
     async def push(self, slug, branch=None) -> dict:
         repo = await self._require(slug)
         br = branch or await self._current_branch(repo["local_path"])
+        error = push_refspec_error(br)
+        if error:
+            return {"ok": False, "error": error}
         rc, _out, err = await self._git_auth(repo["local_path"], "push",
                                              *await self._push_target(repo), br, url=repo["url"])
         if rc != 0:
