@@ -215,7 +215,9 @@ def test_the_brief_counts_tasks_without_the_cancelled_ones(tmp_path):
     s.write_node("s1", TaskNode(id="a", title="First", parent="root", status="done", result="did it"))
     s.write_node("s1", TaskNode(id="b", title="Dropped", parent="root", status="cancelled"))
     s.write_node("s1", TaskNode(id="c", title="Third", parent="root"))
-    assert "task 2/2" in s.orientation_block("s1", "c", goal="g")
+    brief = s.orientation_block("s1", "c", goal="g")
+    assert "task 2/2" in brief
+    assert "Upcoming:" not in brief
 
 
 def test_a_cancel_reason_is_cleared_when_the_task_goes_back_in_line(tmp_path):

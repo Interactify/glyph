@@ -991,7 +991,7 @@ class BlueprintStore:
             lines.append("Running at the same time (their work is NOT in your checkout; it lands "
                          "after yours may): " + ", ".join(n.title for n in beside))
 
-        after = leaves[cur_idx + 1:] if cur_idx is not None else []
+        after = counted[cur_idx + 1:] if cur_idx is not None else []
         upcoming = [n.title for n in after if n.status not in SETTLED and n.id not in running_ids
                     and n.id not in unchecked_ids][:_ORIENT_UPCOMING_CAP]
         if upcoming:
