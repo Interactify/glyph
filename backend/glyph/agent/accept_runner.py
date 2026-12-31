@@ -76,7 +76,7 @@ _UNSAFE_IN_CHECK = (
     "rm ", "rmdir", "mv ", "cp ", "dd ", "mkfs", "chmod", "chown", "kill", "sudo", "su ",
     "git push", "git commit", "git reset", "git checkout", "git clean", "npm publish", "pip install",
     "npm install", "apt", "brew ", "curl", "wget", "ssh ", "scp ", "docker", "systemctl", "shutdown",
-    "reboot", "truncate", "tee ",
+    "reboot", "truncate", "tee ", "touch ",
 )
 _CMD_RE = re.compile(r'\brun\s+`([^`]{2,400})`', re.I)
 # Text-searching tools. A check built only out of these asks whether a string is present in a file
