@@ -130,6 +130,31 @@ async def test_godot_check_of_one_script_uses_its_containing_project(tmp_path, u
     ]
 
 
+@pytest.mark.parametrize("path", ["scripts/player.gd", "res://scripts/player.gd", "game/scripts/player.gd"])
+@pytest.mark.parametrize("through_link", [False, True], ids=["folder", "symlink"])
+async def test_godot_check_finds_a_script_however_it_is_named(tmp_path, path, through_link):
+    """The game sits one folder down; the tool's own description gives paths from the game's folder."""
+    (tmp_path / "work").mkdir()
+    proj = _project(tmp_path / "work")
+    (tmp_path / "link").symlink_to(tmp_path / "work")
+    args_log = tmp_path / "godot_args"
+    tool = GodotTool()
+    tool.cwd = str(tmp_path / ("link" if through_link else "work"))
+    tool.binary = _fake_godot(tmp_path, f'printf "%s\\n" "$@" > "{args_log}"; echo "SCRIPT ERROR: x"; exit 1')
+    res = await tool.run(GodotArgs(action="check", path=path))
+    assert [f["file"] for f in res["failures"]] == ["scripts/player.gd"]
+    args = args_log.read_text(encoding="utf-8").splitlines()
+    assert args[2] == str(proj.resolve()) and args[-1] == str((proj / "scripts" / "player.gd").resolve())
+
+
+async def test_godot_check_says_when_the_script_is_not_there(tmp_path):
+    tool = GodotTool()
+    tool.cwd = str(_project(tmp_path))
+    tool.binary = _fake_godot(tmp_path, "exit 0")
+    res = await tool.run(GodotArgs(action="check", path="scripts/typo.gd"))
+    assert res["ok"] is False and "scripts/typo.gd" in res["error"]
+
+
 async def test_godot_render_returns_screenshot_b64(tmp_path):
     proj = _project(tmp_path)
     tool = GodotTool()
