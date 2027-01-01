@@ -202,3 +202,31 @@ def test_tester_verdict_accepts_non_denied_shell_output_and_rejects_denied(clone
     denied_events = [ev("shell", {"ok": False, "denied": True, "stdout": "",
                                   "stderr": "41 tests passed in queue suite"})]
     assert verdict_of(rep, events=denied_events, clone=root, sha=sha, slug="o__r")[0] == "inconclusive"
+
+
+def _tested(clone, passed, *kinds):
+    quote = {"kind": "command", "quote": "PASS it works"}
+    report = {"passed": passed, "summary": "s", "findings": [
+        {"claim": f"c{i}", "kind": k, "evidence": [quote if k != "unproven regression" else {"kind": "command", "quote": "never seen"}]}
+        for i, k in enumerate(kinds)]}
+    for f in report["findings"]:
+        f["kind"] = f["kind"].replace("unproven ", "")
+    root, sha = clone
+    events = [ev("repo_check", {"ok": True, "output": "PASS it works"})]
+    return verdict_of(report, events=events, clone=root, sha=sha, slug="o__r")
+
+
+@pytest.mark.parametrize("passed,kinds,verdict", [
+    (False, ["works", "note"], "pass"),                       # only things noticed beside the issue
+    (False, ["works", "problem_remains", "note"], "fail"),
+    (False, ["regression"], "fail"),
+    (True, ["works", "regression"], "fail"),                  # the findings decide, not the flag
+    (True, ["works"], "pass"),
+    (False, ["works", "unproven regression"], "inconclusive"),  # claimed, not shown
+    (False, [""], "fail"),                                    # says nothing about it: as before
+])
+def test_only_a_remaining_problem_or_a_regression_fails_a_fix(clone, passed, kinds, verdict):
+    got, checked = _tested(clone, passed, *kinds)
+    assert got == verdict
+    if verdict == "fail" and any(kinds):                      # the Worker is sent only what it must fix
+        assert {k.claim for k in checked.kept} == {f"c{i}" for i, k in enumerate(kinds) if k in ("problem_remains", "regression")}

@@ -53,9 +53,12 @@ def test_directive(issue: dict, *, where: str, found: str, diff: str, app_url: s
             "Then try to break the fix. Its author tested the issue's own example, so do not stop there: read "
             "every caller of the code it changed, and run the cases it did not try — the same problem with "
             "another input, a slow or failed answer, empty and unusual values, and the ordinary use that "
-            "worked before. Report `passed` false when the problem is still there in another form, or "
-            "when something that worked no longer does, and give the run that shows it. A doubt you could "
-            "not show is not a failure.")
+            "worked before. Two things fail the fix: the issue's problem still happens in the application "
+            "(`problem_remains`), or something the application does worked before the fix and no longer does "
+            "(`regression`) — give the run that shows it. Go by what the application itself does: a call "
+            "nobody makes, a weakness that was there before, or a better way to write it is a `note`, and "
+            "the fix passes. The complete test suite is compared with the branch by code, so run only the "
+            "tests near the change.")
     if copy:
         # 30/11: told nothing about where the fix was, a Tester read the person's checkout (no fix there)
         # and reported the fix missing.
@@ -156,7 +159,7 @@ class TestStage:
                     break
             if verdict == "pass":
                 await self.merge(mgr, repo, row, instance, path=path, sha=sha, report=report or {},
-                                 untested=untested)
+                                 untested=untested, notes=(checked.extra.get("notes") or []) if checked else [])
                 return
             what = findings_text(checked) if checked is not None and verdict == "fail" else \
                 "The Tester could not show evidence either way, twice."
@@ -182,7 +185,7 @@ class TestStage:
                        lines=[what], reason=what)
 
     async def merge(self, mgr, repo, row, instance, *, path: str, sha: str, report: dict,
-                    untested: str = "") -> None:
+                    untested: str = "", notes: list[str] | None = None) -> None:
         d, fix = self.desk, self.desk.fix
         slug, n = repo["slug"], row["number"]
         branch = repo.get("desk_branch") or ""
@@ -200,7 +203,9 @@ class TestStage:
             return
         body = "\n\n".join(x for x in (f"Fixes #{n}", report.get("summary") or "",
                                         "The complete test suite has no result for this change yet." if untested else
-                                        "Tested before this PR was opened.") if x)
+                                        "Tested before this PR was opened.",
+                                        "Noticed while testing, not part of this change:\n" +
+                                        "\n".join(f"- {x}" for x in notes) if notes else "") if x)
         number = 0
         if hasattr(mgr, "pr_for"):
             existing_pr = await mgr.pr_for(slug, f"glyph/fix-{n}", branch)

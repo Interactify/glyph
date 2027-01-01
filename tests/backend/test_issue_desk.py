@@ -528,9 +528,10 @@ async def test_a_loop_error_clears_once_a_pass_works(env, monkeypatch):
         return None
     monkeypatch.setattr(env.desk, "tick", fine)
 
-    async def once(_s):
+    async def once(waiting, timeout):                 # the loop's pause, after the pass that worked
+        waiting.close()
         raise asyncio.CancelledError
-    monkeypatch.setattr(desk_mod.asyncio, "sleep", once)
+    monkeypatch.setattr(desk_mod.asyncio, "wait_for", once)
     with pytest.raises(asyncio.CancelledError):
         await env.desk._loop()
     assert env.desk.last_error is None

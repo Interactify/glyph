@@ -26,6 +26,13 @@ HUNT_AFTER_FIND_S = int(os.environ.get("GLYPH_HUNT_AFTER_FIND_S", "0"))
 # Transient hunt failures/timeouts retry after an hour instead of locking the part out for a full day.
 HUNT_RETRY_S = int(os.environ.get("GLYPH_HUNT_RETRY_S", "3600"))
 MAX_OPEN_FOUND = int(os.environ.get("GLYPH_MAX_OPEN_FOUND", "3"))
+
+
+def open_finds(issues: list[dict]) -> list[dict]:
+    """Glyph's own finds that count against the cap. One handed to a person does not: it can wait for
+    days, and a few of them would stand Autopilot still. `desk_fix.braked` stops a row of those."""
+    return [i for i in issues if FOUND in (i.get("labels") or []) and "glyph:needs-human" not in (i.get("labels") or [])]
+
 KIND = "hunt"
 
 _AREA_SKIP = {
@@ -353,7 +360,7 @@ class HuntStage:
                                     reason=f"GitHub read failed ({got.get('error') or 'no answer'})",
                                     areas_done=done_areas, areas_total=total_areas)
                 continue
-            open_found = sum(1 for i in got["issues"] if FOUND in (i.get("labels") or []))
+            open_found = len(open_finds(got["issues"]))
             if open_found >= MAX_OPEN_FOUND:
                 self._forced.discard(slug)
                 self._record_status(
@@ -418,7 +425,7 @@ class HuntStage:
             from glyph.tools.repo_check import RepoCheckTool
             checks = [c["name"] for c in RepoCheckTool(root=path).available()]
             open_issues, closed_issues = await self._known_issues(mgr, slug)
-            open_found_count = sum(1 for i in open_issues if FOUND in (i.get("labels") or []))
+            open_found_count = len(open_finds(open_issues))
             room = max(1, MAX_OPEN_FOUND - open_found_count)
             known_titles = [f"#{i['number']} ({i.get('state', 'open')}): {i.get('title') or ''}"
                             for i in [*open_issues, *closed_issues[:15]] if i.get("title")]
@@ -504,7 +511,7 @@ class HuntStage:
                             details: dict[str, dict] | None = None, on_beta: bool = True) -> list[int]:
         slug = repo["slug"]
         open_issues, closed_issues = await self._known_issues(mgr, slug)
-        open_found = [i for i in open_issues if FOUND in (i.get("labels") or [])]
+        open_found = open_finds(open_issues)
         existing = list(open_issues) + list(closed_issues)
         await self.desk._ensure_labels(mgr, slug)
         image_urls = await self._upload_screenshots(mgr, repo, part, checked.kept_screenshots())

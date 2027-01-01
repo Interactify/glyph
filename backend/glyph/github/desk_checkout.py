@@ -151,13 +151,21 @@ async def _prepare_python(path: str, run) -> list[str]:
     folder = _python_project(path)
     if not folder or os.path.isdir(os.path.join(folder, ".venv")) or os.path.isdir(os.path.join(path, ".venv")):
         return []
-    wants = shlex.join(_python_wants(folder))
-    cmd = (f"uv venv .venv && uv pip install --python .venv/bin/python {wants}" if shutil.which("uv")
-           else f"python3 -m venv .venv && .venv/bin/python -m pip install -q {wants}")
-    venv = os.path.join(folder, ".venv")
+    wants, venv = shlex.join(_python_wants(folder)), os.path.join(folder, ".venv")
+    uv, code, output = shutil.which("uv"), None, ""
     try:
         async with asyncio.timeout(INSTALL_TIMEOUT_S):
-            code, output = await run(cmd, cwd=folder)
+            for version in _python_versions(path, folder):
+                if uv:
+                    make = f"uv venv --python {version} .venv && uv pip install --python .venv/bin/python {wants}"
+                elif shutil.which(f"python{version}"):
+                    make = f"python{version} -m venv .venv && .venv/bin/python -m pip install -q {wants}"
+                else:
+                    continue
+                shutil.rmtree(venv, ignore_errors=True)
+                code, output = await run(make, cwd=folder)
+                if code == 0:
+                    break
     except TimeoutError:
         code, output = None, f"timed out after {INSTALL_TIMEOUT_S}s"
     if code == 0:
@@ -168,6 +176,22 @@ async def _prepare_python(path: str, run) -> list[str]:
     shutil.rmtree(venv, ignore_errors=True)
     return [f"the Python environment failed to install ({failure_line(output)[:200]}) — pytest may fail for that "
             "reason, not the issue's"]
+
+
+def _python_versions(path: str, folder: str) -> list[str]:
+    """Which Pythons to try, in order: the one the repository pins, then the widely supported ones. Never
+    "the newest on the machine": packages have no builds for it yet (1/1: 3.15). One the project does not
+    accept fails its install at once, and the next is tried."""
+    pinned = []
+    for where in (folder, path):
+        try:
+            with open(os.path.join(where, ".python-version"), encoding="utf-8") as f:
+                m = re.match(r"\s*(\d+\.\d+)", f.read())
+        except (OSError, ValueError):
+            continue
+        if m:
+            pinned.append(m.group(1))
+    return list(dict.fromkeys([*pinned, "3.12", "3.11", "3.13", "3.10", "3.14"]))
 
 
 _NOISE = re.compile(r"complete log of this run|_logs/|^npm (?:error|ERR!)\s*$|^npm (?:error|ERR!) code\b",
