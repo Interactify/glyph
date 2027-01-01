@@ -611,3 +611,46 @@ def test_the_runs_are_told_to_keep_to_the_issue_and_leave_the_whole_suite_to_gly
     assert "`note`" in test and "a call nobody makes" in test
     assert "smallest change" in fix
     assert all("complete test suite" in t for t in (test, fix))
+
+
+async def test_a_fix_handed_back_still_knows_what_the_tester_found(env):
+    """1/1: #45 was given up with five findings, handed back, and started over without one of them."""
+    env.gh.add_issue(1)
+    await env.db.put_desk_issue("o__r", 1, state="needs-human", round=1, fix_round=3,
+                                reason="- An unreadable mapping removes the container")
+    await run(env)
+    text = env.engine.runs[-1][2]
+    assert await run_kinds(env) == ["fix"] and "An unreadable mapping removes the container" in text
+    assert (await env.db.get_desk_issue("o__r", 1))["fix_round"] == 1
+
+
+async def test_a_handed_back_fix_waits_when_the_desk_only_investigates(env):
+    await env.db.set_desk("o__r", mode="investigate", scope="all", branch="beta", project_id="p1")
+    env.gh.add_issue(1)
+    await env.db.put_desk_issue("o__r", 1, state="needs-human", round=1, fix_round=3, reason="- x")
+    await run(env)
+    assert await state(env) == "answered" and env.engine.runs == []
+
+
+async def test_the_next_round_is_shown_the_change_the_findings_are_about(tmp_path):
+    import subprocess
+
+    from glyph.github.desk_fix import previous_change
+
+    def git(*a):
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True,
+                              capture_output=True, text=True).stdout.strip()
+    git("init", "-q")
+    (tmp_path / "a").write_text("1")
+    git("add", "a")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "a").write_text("2")
+    git("commit", "-qam", "fix")
+    sha = git("rev-parse", "HEAD")
+    assert await previous_change(str(tmp_path), sha) == ""               # it is in the branch: nothing to look up
+    git("checkout", "-q", "--detach", base)
+    assert f"git show {sha}" in await previous_change(str(tmp_path), sha)
+    gone = await previous_change(str(tmp_path), "1" * 40)
+    assert "not in this copy" in gone and "git show" not in gone
+    assert await previous_change(str(tmp_path), "") == ""

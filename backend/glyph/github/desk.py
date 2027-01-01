@@ -449,9 +449,10 @@ class IssueDesk:
                 if NEEDS_HUMAN in (issue.get("labels") or []):
                     continue                    # a person has it until they take the label off
                 # Handed back: the rounds start over, or the first failed test after a person's word
-                # would hand it straight back (30/11: #1 came back at fix round 3 of 3).
-                await self.db.put_desk_issue(slug, n, state="answered", round=0, fix_round=0)
-                state = "answered"
+                # would hand it straight back (30/11: #1 came back at fix round 3 of 3). What the Tester
+                # found goes with it: an answer on its way to a fix has its old reason cleared (1/1 2027).
+                state = "queued-fix" if row.get("reason") and repo.get("desk_mode") == "fix" else "answered"
+                await self.db.put_desk_issue(slug, n, state=state, round=0, fix_round=0)
             comments = await mgr.issue_comments(slug, n)
             if not comments.get("ok"):
                 continue

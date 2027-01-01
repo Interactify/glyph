@@ -149,7 +149,7 @@ function DeskRepo({ r, minutes, pollSeconds, projectId, startContainers, onOpenS
       )}
       {r.setup && <SetupLine slug={r.slug} setup={r.setup} projectId={projectId} onOpenSession={onOpenSession} />}
       {r.issues.map((i) => (
-        <IssueLine key={i.number} i={i} mode={r.mode} projectId={projectId} onOpenSession={onOpenSession} />
+        <IssueLine key={i.number} i={i} mode={r.mode} setup={r.setup?.state} projectId={projectId} onOpenSession={onOpenSession} />
       ))}
       {r.skipped.map((s) => (
         <div key={`skip-${s.number}`} className="g-row flex items-center gap-2 text-[var(--faint)]">
@@ -203,7 +203,7 @@ function SetupLine({ slug, setup, projectId, onOpenSession }: {
     )
   }
   if (setup.state === 'running') {
-    return <div className="flex items-center gap-2 text-[var(--muted)]" data-desk-setup="running"><span>{setup.why}</span>{open}</div>
+    return <div className="flex items-center gap-2 text-[var(--muted)]" data-desk-setup="running"><span>{setup.why}{setup.at ? ` · ${since(setup.at)}` : ''}</span>{open}</div>
   }
   const from = setup.versions.map((v) => `${v.what} (${v.file})`).join(', ')
   const ran = setup.no_tests ? 'no tests to prove it with'
@@ -238,14 +238,21 @@ function AppLine({ app, startContainers }: { app: DeskApp; startContainers: bool
   )
 }
 
-function IssueLine({ i, mode, projectId, onOpenSession }: {
-  i: DeskIssue; mode: DeskMode; projectId: string
+// What stands still until the repository is set up: everything while the setup runs, only the fixes
+// when something is missing (an investigation goes on without).
+function waitsForSetup(state: string, setup?: DeskSetup['state']): boolean {
+  return (state === 'queued-fix' && (setup === 'running' || setup === 'missing')) || (state === 'queued' && setup === 'running')
+}
+
+function IssueLine({ i, mode, setup, projectId, onOpenSession }: {
+  i: DeskIssue; mode: DeskMode; setup?: DeskSetup['state']; projectId: string
   onOpenSession?: (projectId: string, sessionId: string) => void
 }) {
   const busy = BUSY.has(i.state)
   const label = `#${i.number} ${i.title}`.trim()
   const why = i.state === 'stopped' ? i.stopped_why || i.reason : i.stopped_why
-  const words = stateWords(i.state, mode) + (why ? `: ${why}` : '')
+  const words = (waitsForSetup(i.state, setup) ? `${i.state === 'queued' ? 'queued' : 'fix queued'} — waits for the setup`
+    : stateWords(i.state, mode)) + (why ? `: ${why}` : '')
     + (i.pr_number ? ` · PR #${i.pr_number}` : '') + (busy && i.since ? ` · ${since(i.since)}` : '')
   return (
     <div className="g-row flex items-center gap-2">
