@@ -15,7 +15,7 @@ from glyph.knowledge.surfaces import Account, dump
 from glyph.persistence.db import Database
 from glyph.tools.base import ToolRegistry
 from glyph.tools.browser import BrowserTool
-from tests.backend.desk_fakes import NOW, FakeEngine, FakeGH, fake_app
+from tests.backend.desk_fakes import NOW, FakeEngine, FakeGH, already_set_up, fake_app  # noqa: F401
 
 HUNT = {"purpose": "The api serves the editor's projects.", "summary": "Saving an empty project fails.",
         "findings": [{"claim": "Saving an empty project returns a server error",
@@ -196,18 +196,18 @@ async def test_finds_a_person_has_to_look_at_do_not_stop_the_hunt(env):
     assert len(env.gh.created_issues) == 1
 
 
-async def test_hunt_prepares_dependencies_and_tells_run_its_copy(env):
+async def test_hunt_sets_its_copy_up_and_tells_run_its_copy(env):
     prepared = []
 
-    async def prep(path):
+    async def prep(repo, path):
         prepared.append(path)
-        return "dependencies installed with `npm ci`"
-    env.desk.hunt.prepare_deps = prep
+        return "this copy is set up: Node 22 (.nvmrc)", ""
+    env.desk.setup.prepare = prep
     await run(env)
     assert len(prepared) == 1 and prepared[0].endswith("copy-hunt")
     text = env.engine.runs[0][2]
     assert f"Your copy of the code is `{prepared[0]}`, at head1." in text
-    assert "Setup of the copy: dependencies installed with `npm ci`." in text
+    assert "Setup of the copy: this copy is set up: Node 22 (.nvmrc)." in text
     assert "Checks you may run with `repo_check`:" in text
     assert "As a user on beta" in text and "Directly in the code" in text
     assert "Sign-in is at https://beta.example.com/login" in text

@@ -67,11 +67,12 @@ class RepoCheckTool(Tool):
             known = ", ".join(c["name"] for c in checks) or "none — this repository declares no test, lint or typecheck"
             return {"ok": False, "error": f"run one of: {known}"}
         from glyph.github.desk_proof import _resolve_check_cmd
+        from glyph.github.desk_recipe import env_at
         from glyph.tools.captured import run_shell_captured
         cmd = _resolve_check_cmd(self.root, chosen["name"], chosen["cmd"])
         try:
             async with asyncio.timeout(RUN_TIMEOUT_S):
-                code, output = await run_shell_captured(cmd, cwd=self.root)
+                code, output = await run_shell_captured(cmd, cwd=self.root, env=env_at(self.root) or None)
         except TimeoutError:
             return {"ok": False, "name": chosen["name"], "error": f"timed out after {RUN_TIMEOUT_S}s"}
         return {"ok": True, "name": chosen["name"], "exit_code": code, "output": output[-20000:]}

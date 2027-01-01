@@ -7,6 +7,8 @@ import uuid
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
+import pytest
+
 from glyph.github.desk_report import parse_marker, render_claim
 
 NOW = 1_800_000_000.0
@@ -240,3 +242,16 @@ async def fake_app(project_id, parts, **kw):
     yield SimpleNamespace(services=[SimpleNamespace(url=APP + "/")])
 
 
+@pytest.fixture(autouse=True)
+def already_set_up(monkeypatch):
+    """Import this where a test is about what the desk does once a repository is set up (desk_setup.py
+    has its own tests)."""
+    from glyph.github.desk_setup import SetupStage
+
+    async def status(self, mgr, repo):
+        return "ready"
+
+    async def prepare(self, repo, path):
+        return "this copy is set up the way the repository says", ""
+    monkeypatch.setattr(SetupStage, "status", status)
+    monkeypatch.setattr(SetupStage, "prepare", prepare)

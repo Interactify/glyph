@@ -18,7 +18,7 @@ from glyph.github.desk import IssueDesk
 from glyph.github.desk_report import parse_marker, render_claim, render_comment, Checked
 from glyph.persistence.db import Database
 
-from tests.backend.desk_fakes import APP, NOW, FakeEngine, FakeGH, fake_app  # noqa: F401
+from tests.backend.desk_fakes import APP, NOW, FakeEngine, FakeGH, already_set_up, fake_app  # noqa: F401
 
 
 @pytest_asyncio.fixture

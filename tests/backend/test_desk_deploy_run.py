@@ -16,7 +16,7 @@ from glyph.github.desk import IssueDesk
 from glyph.github.desk_deploy import LOCK_REF, excerpt, honest_folders, run_deploy, take_lock
 from glyph.github.desk_report import parse_marker
 from glyph.persistence.db import Database
-from tests.backend.desk_fakes import NOW, FakeEngine, FakeGH, fake_app
+from tests.backend.desk_fakes import NOW, FakeEngine, FakeGH, already_set_up, fake_app  # noqa: F401
 
 
 def git(cwd, *args):

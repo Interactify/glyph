@@ -342,6 +342,7 @@ async def _start_host(run: WholeRun, svc: Service, base: dict) -> ServiceRun:
         proc = await asyncio.create_subprocess_shell(
             svc.start, cwd=svc.root or None, stdin=asyncio.subprocess.DEVNULL, stdout=fh,
             stderr=asyncio.subprocess.STDOUT, start_new_session=True,
+            env={**os.environ, **ctx["env"]} if ctx.get("env") else None,
             executable=command_shell())
     pgid = group_pgid(proc)
     run._procs[svc.name] = (proc, pgid)
@@ -596,9 +597,9 @@ async def start_whole(project_id: str, parts: list[tuple[str, str]], *, run_dir:
                       run_command, gaps=None, live_roots: dict[str, str] | None = None,
                       poll: float = 0.2, timeout_override: float | None = None,
                       skip_parts: dict[str, str] | None = None, start_compose: bool = False,
-                      container_urls: bool = False) -> WholeRun:
+                      container_urls: bool = False, env: dict[str, str] | None = None) -> WholeRun:
     """Start every part's test plan, in plan order, each host service waited on until ready, exited
-    or out of time. `skip_parts` (part -> why) are left out without being started. If this is
+    or out of time. `env` is added to what a host service runs with. `skip_parts` (part -> why) are left out without being started. If this is
     cancelled or raises, whatever it started is stopped before the error leaves."""
     os.makedirs(run_dir, exist_ok=True)
     usable = [(str(n), str(r)) for n, r in (parts or []) if str(r or "").strip()]
@@ -608,7 +609,7 @@ async def start_whole(project_id: str, parts: list[tuple[str, str]], *, run_dir:
                          "live_roots": dict(live_roots or {}), "poll": poll,
                          "timeout_override": timeout_override,
                          "left_out": dict(skip_parts or {}),
-                         "start_compose": start_compose, "container_urls": container_urls})
+                         "start_compose": start_compose, "container_urls": container_urls, "env": env})
     try:
         for svc in plan:
             if _part_of(run, svc) in run._ctx["left_out"]:
@@ -705,7 +706,7 @@ async def whole_system(project_id: str, parts: list[tuple[str, str]], *, project
                        run_command, gaps=None, live_roots: dict[str, str] | None = None,
                        poll: float = 0.2, timeout_override: float | None = None,
                        skip_parts: dict[str, str] | None = None, start_compose: bool = False,
-                       container_urls: bool = False):
+                       container_urls: bool = False, env: dict[str, str] | None = None):
     """The started `WholeRun`, stopped in `finally` — on success, exception and cancellation alike."""
     lock = _whole_lock(project_id)
     if lock.locked():
@@ -719,7 +720,7 @@ async def whole_system(project_id: str, parts: list[tuple[str, str]], *, project
                                     run_command=run_command, gaps=gaps, live_roots=live_roots,
                                     poll=poll, timeout_override=timeout_override,
                                     skip_parts=skip_parts, start_compose=start_compose,
-                                    container_urls=container_urls)
+                                    container_urls=container_urls, env=env)
             yield run
         finally:
             if run is not None:

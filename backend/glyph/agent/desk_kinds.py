@@ -15,6 +15,7 @@ from glyph.tools.repo_check import RepoCheckTool
 
 FIX_KIND = "fix"
 TEST_KIND = "test_pr"
+SETUP_KIND = "setup"
 
 
 async def _deny(_path: str, _action: str) -> bool:
@@ -51,7 +52,7 @@ def _common(registry, work_dir: str, origins: set[str]) -> None:
 
 
 #: Every kind the issue desk starts unattended.
-DESK_KINDS = ("investigate", FIX_KIND, TEST_KIND, "hunt")
+DESK_KINDS = ("investigate", FIX_KIND, TEST_KIND, "hunt", SETUP_KIND)
 
 
 def own_copy_only(registry, session, work_dir: str, person_roots: list[str]) -> None:
@@ -78,6 +79,28 @@ def own_copy_only(registry, session, work_dir: str, person_roots: list[str]) -> 
         shell.closed_roots = [r for r in person_roots
                               if r and os.path.realpath(r) != own
                               and not own.startswith(os.path.realpath(r) + os.sep)]
+        from glyph.github.desk_recipe import env_at
+        shell.env = {**(shell.env or {}), **env_at(work_dir)}      # the repository's own programs first
+    report = registry.get("report_setup")
+    if report is not None:
+        report.person_roots = list(person_roots)
+
+
+def wire_setup(registry, session, work_dir: str) -> None:
+    """The run that finds out how the repository is set up (github/desk_setup.py): a shell in its own
+    copy that refuses what would change the machine, and its files read-only — what the setup needs is
+    made by the recipe's commands, or a fresh copy would not have it."""
+    if (session or {}).get("kind") != SETUP_KIND:
+        return
+    from glyph.github.desk_recipe import refused, tools_env
+    from glyph.tools.report_setup import ReportSetupTool
+    _common(registry, work_dir, set())
+    registry._tools.pop("repo_check", None)          # nothing is set up yet: it uses the shell
+    registry.register(ReportSetupTool(root=work_dir))
+    shell = registry.get("shell")
+    if shell is not None:
+        shell.env = {**(shell.env or {}), **tools_env(), "PIP_REQUIRE_VIRTUALENV": "1"}
+        shell.refuse = lambda command, folder: refused(command, work_dir, folder)
 
 
 def wire_fix(registry, session, work_dir: str, origins: set[str]) -> None:

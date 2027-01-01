@@ -9737,6 +9737,7 @@ async def project_desk(project_id: str):
                       "ok": seen.get("ok"), "error": seen.get("error") or "", "seen": seen.get("seen") or 0,
                       "issues": issues, "skipped": skipped,
                       "braked": braked(repo),
+                      "setup": await desk.setup.describe(slug) if desk is not None else None,
                       "app": (getattr(desk, "apps", {}) if desk is not None else {}).get(slug)})
     poll = getattr(desk, "poll_seconds", None) or LLM_SETTINGS.get("github_poll_seconds", 300)
     proj = await db.get_project(project_id) or {}
@@ -9846,6 +9847,8 @@ async def trigger_repo_hunt(slug: str):
     desk = getattr(app.state, "issue_desk", None)
     if desk is None:
         return JSONResponse({"ok": False, "error": "issue desk is not running"}, status_code=503)
+    if waits := await desk.setup.missing(slug):
+        return {"ok": False, "error": f"the setup is missing: {waits.splitlines()[0][:200]}"}
     cached = desk.hunt.status_by_slug.get(slug)
     if cached and cached.get("state") == "capped":
         return {"ok": False, "error": cached.get("reason") or "open finds limit reached"}
@@ -9854,6 +9857,19 @@ async def trigger_repo_hunt(slug: str):
     part = await desk._part_name(repo)
     status = await desk.hunt.describe(slug, repo, part)
     return {"ok": True, "queued": True, "busy": desk.model_busy(), "status": status}
+
+
+@app.post("/api/github/repos/{slug}/setup/retry")
+async def retry_repo_setup(slug: str):
+    """The person asks the issue desk to work out again how this repository is set up."""
+    desk = getattr(app.state, "issue_desk", None)
+    if await app.state.db.get_github_repo(slug) is None:
+        return JSONResponse({"ok": False, "error": "no such repository"}, status_code=404)
+    if desk is None:
+        return JSONResponse({"ok": False, "error": "issue desk is not running"}, status_code=503)
+    await desk.setup.retry(slug)
+    desk.wake()
+    return {"ok": True}
 
 
 #: A branch Glyph may pre-select as the one it works on — only when exactly one of these exists.

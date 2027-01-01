@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, type DeskApp, type DeskIssue, type DeskMode, type DeskRepoView, type DeskView } from '../lib/api'
+import { api, type DeskApp, type DeskIssue, type DeskMode, type DeskRepoView, type DeskSetup, type DeskView } from '../lib/api'
 import { QUEUED_GLYPH, STATUS_GLYPH, WAITING_GLYPH } from '../lib/status'
 import { StatusGlyph } from './StatusGlyph'
 
@@ -147,6 +147,7 @@ function DeskRepo({ r, minutes, pollSeconds, projectId, startContainers, onOpenS
                   onClick={goOn}>Let Glyph go on</button>
         </div>
       )}
+      {r.setup && <SetupLine slug={r.slug} setup={r.setup} projectId={projectId} onOpenSession={onOpenSession} />}
       {r.issues.map((i) => (
         <IssueLine key={i.number} i={i} mode={r.mode} projectId={projectId} onOpenSession={onOpenSession} />
       ))}
@@ -163,6 +164,56 @@ function DeskRepo({ r, minutes, pollSeconds, projectId, startContainers, onOpenS
       )}
       {quiet && <div className="text-[var(--faint)]">No open issues for Glyph — it looks again every {minutes} min.</div>}
       {r.app && <AppLine app={r.app} startContainers={startContainers} />}
+    </div>
+  )
+}
+
+// How Glyph set the repository up: what its own files asked for, and that the tests ran — or what is
+// missing, which its fixes and bug hunts wait for.
+function SetupLine({ slug, setup, projectId, onOpenSession }: {
+  slug: string; setup: DeskSetup; projectId: string; onOpenSession?: (projectId: string, sessionId: string) => void
+}) {
+  const [asked, setAsked] = useState(false)
+  const [failed, setFailed] = useState('')
+  useEffect(() => { if (setup.state !== 'missing') setAsked(false) }, [setup.state])     // it may fail again later
+  const again = async () => {
+    setFailed('')
+    try {
+      const res = await api.retrySetup(slug)
+      if (res.ok) setAsked(true)
+      else setFailed(res.error || 'Glyph refused')
+    } catch { setFailed('Glyph did not answer') }
+  }
+  const open = setup.session_id && onOpenSession && (
+    <button type="button" className="shrink-0 hover:text-[var(--accent)]"
+            onClick={() => onOpenSession(projectId, setup.session_id)}>Open setup run</button>
+  )
+  if (setup.state === 'missing') {
+    return (
+      <div className="flex items-center gap-2 text-[var(--warn)]" data-desk-setup="missing">
+        <span className="truncate" title={setup.why}>
+          Setup missing: {setup.why.split('\n')[0]}. Fixes and bug hunts wait.{failed && ` ${failed}.`}
+        </span>
+        <span className="ml-auto flex shrink-0 gap-2">
+          {open}
+          {asked ? <span>Trying again</span>
+            : <button type="button" className="text-[var(--accent)] hover:underline" onClick={again}>Try again</button>}
+        </span>
+      </div>
+    )
+  }
+  if (setup.state === 'running') {
+    return <div className="flex items-center gap-2 text-[var(--muted)]" data-desk-setup="running"><span>{setup.why}</span>{open}</div>
+  }
+  const from = setup.versions.map((v) => `${v.what} (${v.file})`).join(', ')
+  const ran = setup.no_tests ? 'no tests to prove it with'
+    : `${(setup.passed + setup.failed).toLocaleString('en-US')} tests ran${setup.failed ? `, ${setup.failed} fail on this branch` : ''}`
+  return (
+    <div className="flex items-center gap-2 text-[var(--faint)]" data-desk-setup="ready">
+      <span className="truncate" title={setup.why || undefined}>
+        Setup ready{from && ` · ${from}`} · {ran}{setup.at ? ` · ${new Date(setup.at * 1000).toLocaleDateString()} ${clock(setup.at)}` : ''}
+      </span>
+      {open}
     </div>
   )
 }

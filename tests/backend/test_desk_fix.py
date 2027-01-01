@@ -15,7 +15,7 @@ from glyph.github.desk_policy import DiffStats, Proof
 from glyph.github.desk_report import parse_marker, render_status
 from glyph.github.desk_suite import SuiteResult
 from glyph.persistence.db import Database
-from tests.backend.desk_fakes import NOW, FakeEngine, FakeGH, fake_app
+from tests.backend.desk_fakes import NOW, FakeEngine, FakeGH, already_set_up, fake_app  # noqa: F401
 
 
 def _proof(ok=True):
