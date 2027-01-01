@@ -208,3 +208,80 @@ def test_the_setup_runs_shell_changes_only_its_copy(tmp_path):
     assert shell.refuse("brew install php", str(tmp_path)) and not shell.refuse("npm ci", str(tmp_path))
     assert shell.env["PIP_REQUIRE_VIRTUALENV"] == "1" and reg.get("report_setup") is not None
     assert "github" in _run_kind_blocked_tools({"kind": "setup"}) or "delegate" in _run_kind_blocked_tools({"kind": "setup"})
+
+
+async def test_the_same_recipe_again_is_not_proved_again(env):
+    """1/1: the second look ended in the same recipe, and the whole suite ran four minutes more."""
+    env.proofs[:] = [SetupProof(True, passed=100, failed=9, failing=["t.py::test_x"])]
+    await once(env)
+    assert await kinds(env) == ["setup"] * 2 and len(env.proven) == 1
+    got = await env.desk.setup.describe("o__r")
+    assert (got["state"], got["passed"], got["failed"]) == ("ready", 100, 9)
+
+
+async def test_a_recipe_that_works_is_kept_before_the_second_look(env):
+    """A restart during the second look cost the recipe that was already proved."""
+    env.proofs[:] = [SetupProof(True, passed=100, failed=9, failing=["t.py::test_x"])]
+    seen, ask = [], env.desk.setup._ask
+
+    async def asked(*a, **k):
+        seen.append(dict(await row(env) or {}))
+        return await ask(*a, **k)
+    env.desk.setup._ask = asked
+    await once(env)
+    assert [s.get("state") for s in seen] == [None, "ready"] and "mkdir env" in seen[1]["recipe"]
+    assert (await row(env))["state"] == "ready"
+
+
+async def test_a_second_look_cut_off_by_a_restart_is_stopped_and_the_recipe_stays(env):
+    await once(env)
+    await env.db.create_session("left", "p1", "setup")
+    await env.db.set_session_status("left", "running")
+    await env.db.put_desk_setup("o__r", session_id="left")
+    stopped = []
+    env.engine.request_stop = stopped.append
+    await env.desk.setup.recover(await env.db.get_github_repo("o__r"))
+    assert stopped == ["left"] and (await row(env))["state"] == "ready"
+
+
+async def test_the_tab_is_told_which_step_it_is_and_since_when(env):
+    env.proofs[:] = [SetupProof(True, passed=1100, failed=9, failing=["t.py::test_x"]), SetupProof(True, passed=1109)]
+    said, ask, prove = [], env.desk.setup._ask, env.desk.setup.prove_fn
+
+    async def note():
+        got = await env.desk.setup.describe("o__r")
+        assert got["state"] == "running" and got["at"] == env.now[0]
+        said.append(got["why"])
+
+    async def asked(*a, **k):
+        got = await ask(*a, **k)
+        await note()
+        env.now[0] += 60
+        if len(said) > 2:
+            got = {**got, "install": [{"cmd": "mkdir env more", "cwd": ""}]}
+        return got
+
+    async def proved(*a, **k):
+        await note()
+        env.now[0] += 60
+        return await prove(*a, **k)
+    env.desk.setup._ask, env.desk.setup.prove_fn = asked, proved
+    await once(env)
+    assert said == ["Setting up: reading how the repository is set up",
+                    "Setting up: running its tests in a fresh copy",
+                    "Setting up: it works, 1,100 tests passed; checking whether the 9 that failed lack something",
+                    "Setting up: running its tests again with what was missing"]
+
+
+async def test_an_error_in_the_second_look_does_not_undo_what_works(env):
+    env.proofs[:] = [SetupProof(True, passed=100, failed=9, failing=["t.py::test_x"])]
+    ask, n = env.desk.setup._ask, []
+
+    async def asked(*a, **k):
+        n.append(1)
+        if len(n) == 2:
+            raise RuntimeError("the model server went away")
+        return await ask(*a, **k)
+    env.desk.setup._ask = asked
+    await once(env)
+    assert (await row(env))["state"] == "ready" and (await env.desk.setup.describe("o__r"))["passed"] == 100

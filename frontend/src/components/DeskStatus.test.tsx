@@ -198,6 +198,29 @@ describe('DeskStatus — never live-looking over stale data', () => {
     expect(api.retrySetup).toHaveBeenCalledWith('example__acme-api')
   })
 
+  it('a running setup says its step, how long, and what waits for it', async () => {
+    const running = setup({ state: 'running', why: 'Setting up: running its tests in a fresh copy',
+                            at: Date.now() / 1000 - 180, versions: [], passed: 0, failed: 0 })
+    const issue = (number: number, state: string) => ({ number, title: `t${number}`, state, since: null, session_id: '',
+      pr_number: 0, reason: '', stopped_why: '', url: '' })
+    ;(api.getDesk as any).mockResolvedValue(view([repo({ setup: running,
+      issues: [issue(45, 'queued-fix'), issue(51, 'queued')] } as never)]))
+    render(<DeskStatus projectId="p1" />)
+    expect(await screen.findByText(/Setting up: running its tests in a fresh copy · 3 min/)).toBeInTheDocument()
+    expect(screen.getByText('fix queued — waits for the setup')).toBeInTheDocument()
+    expect(screen.getByText('queued — waits for the setup')).toBeInTheDocument()
+  })
+
+  it('only the fixes wait for a setup that is missing something', async () => {
+    const issue = (number: number, state: string) => ({ number, title: `t${number}`, state, since: null, session_id: '',
+      pr_number: 0, reason: '', stopped_why: '', url: '' })
+    ;(api.getDesk as any).mockResolvedValue(view([repo({ setup: setup({ state: 'missing', why: 'needs PHP 8.3' }),
+      issues: [issue(45, 'queued-fix'), issue(51, 'queued')] } as never)]))
+    render(<DeskStatus projectId="p1" />)
+    expect(await screen.findByText('fix queued — waits for the setup')).toBeInTheDocument()
+    expect(screen.getByText('queued — investigated next')).toBeInTheDocument()
+  })
+
   it('a check that gives no number is named', async () => {
     ;(api.getDesk as any).mockResolvedValue(view([repo({ setup: setup({ passed: 0, failed: 0, checks: ['npm test'] }) } as never)]))
     render(<DeskStatus projectId="p1" />)

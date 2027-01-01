@@ -851,6 +851,14 @@ class RepoManager:
             return {"ok": False, "error": err or "no such issue"}
         return {"ok": True, **self._issue_shape(data)}
 
+    async def pr_facts_rest(self, slug, number) -> dict:
+        """When one pull request was merged ("" when it was not) and how many lines it changed."""
+        ok, data, err = await self._gh_api(slug, "GET", f"pulls/{int(number)}")
+        if not ok or not isinstance(data, dict):
+            return {"ok": False, "error": err or "no such pull request"}
+        return {"ok": True, "merged_at": data.get("merged_at") or "", "additions": data.get("additions"),
+                "deletions": data.get("deletions")}
+
     async def list_open_issues_rest(self, slug) -> dict:
         ok, data, err = await self._gh_api(slug, "GET", "issues?state=open&per_page=100", paginate=True)
         if not ok:

@@ -1,18 +1,20 @@
-import { useEffect } from 'react'
-import { api } from '../lib/api'
+import { useCallback, useEffect, useState } from 'react'
+import { api, type DeskSetup, type DeskView } from '../lib/api'
+import { DESK_PAGE, useDeskPage } from '../store/deskPage'
 import { useParts } from '../store/parts'
 import { useProjects } from '../store/projects'
 import { useRepos } from '../store/repos'
-import { Card, PanelHeader, SectionHeader } from './ui'
+import { Card, PanelHeader, Pill, SectionHeader } from './ui'
 import { Icon } from './Icon'
 import { EmptyState } from './EmptyState'
+import { DeskHistory } from './DeskHistory'
 import { DeskStatus } from './DeskStatus'
 import { DeskDeploy } from './DeskDeploy'
 import { DeskTester, DeskWorker, PartDesk } from './PartDesk'
 
-// The issue desk's own tab (30/11: Parts had become too full). Everything the desk is: what it saw
-// and does now, each part's autopilot, the models it works with, and the beta it deploys to and
-// tests on. Parts keeps only the parts themselves.
+// The issue desk's own tab (30/11: Parts had become too full), in two pages. Work is what it does now and
+// everything it has made, each step opening the run behind it. Settings is each part's autopilot, the
+// models it works with, and the beta it deploys to and tests on.
 export function DeskPanel({ projectId, onOpenSession }: {
   projectId: string | null; onOpenSession?: (projectId: string, sessionId: string) => void
 }) {
@@ -20,13 +22,25 @@ export function DeskPanel({ projectId, onOpenSession }: {
   useEffect(() => { if (projectId) useParts.getState().load(projectId) }, [projectId])
   // The desk's setting lives on each repository; the part rows read it from the repos list.
   useEffect(() => { void useRepos.getState().load() }, [projectId])
+  const page = useDeskPage((s) => (projectId ? s.pages[projectId]?.page : undefined)) ?? DESK_PAGE.page
+  const [setup, setSetup] = useState<Record<string, DeskSetup['state'] | undefined>>({})
+  const seen = useCallback((v: DeskView) => setSetup(Object.fromEntries(v.repos.map((r) => [r.slug, r.setup?.state]))), [])
   if (!projectId) return null
+  const turnTo = (to: 'work' | 'settings') => useDeskPage.getState().set(projectId, { page: to })
   return (
     <main className="flex-1 flex flex-col bg-[var(--bg)] text-[var(--text)] min-w-0 min-h-0 overflow-y-auto">
-      <PanelHeader title="Issue desk — Glyph works this project's GitHub issues" />
+      <PanelHeader title="Issue desk — Glyph works this project's GitHub issues">
+        <Pill active={page === 'work'} onClick={() => turnTo('work')}>Work</Pill>
+        <Pill active={page === 'settings'} onClick={() => turnTo('settings')}>Settings</Pill>
+      </PanelHeader>
+      {page === 'work' ? (
+        <div className="p-4 flex flex-col gap-5 max-w-4xl">
+          <DeskStatus projectId={projectId} onOpenSession={onOpenSession} onView={seen} issues={false} />
+          <DeskHistory projectId={projectId} onOpenSession={onOpenSession} setup={setup}
+                       onSettings={() => turnTo('settings')} />
+        </div>
+      ) : (
       <div className="p-4 flex flex-col gap-5 max-w-4xl">
-        <DeskStatus projectId={projectId} onOpenSession={onOpenSession} />
-
         <section className="space-y-2">
           <SectionHeader as="h2">Parts on the desk</SectionHeader>
           {!loading && parts.length === 0 && (
@@ -65,6 +79,7 @@ export function DeskPanel({ projectId, onOpenSession }: {
           <DeskDeploy projectId={projectId} onOpenSession={onOpenSession} />
         </section>
       </div>
+      )}
     </main>
   )
 }

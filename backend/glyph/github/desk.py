@@ -152,6 +152,8 @@ class IssueDesk:
         # {checked_at, ok, error, titles {n: title}, skipped {n: why}, seen}. Memory only — a restart
         # starts empty and the next pass refills it.
         self.passes: dict[str, dict] = {}
+        self._open: dict[str, dict[int, dict]] = {}      # slug → the open issues of its last pass
+        self._learned: set = set()                       # what desk_history.learn already asked GitHub for
         self.last_error: dict | None = None
         # How the app came up for the last run per repository (`_app`): {at, url, why, containers_down}.
         # Shown in the Issue desk tab — trouble with the environment is never written in an issue.
@@ -285,6 +287,7 @@ class IssueDesk:
                 await self._waiting_to_solving(repo)
             except KeyError:
                 continue                       # the repository was removed between list and call
+            await self._learn(mgr, repo)
         await self.deploy.tick(mgr, repos, instance)          # takes no model slot
         await self._accounts_pending(repos)
         if self.model_busy():
@@ -343,6 +346,14 @@ class IssueDesk:
         if job is not None:
             self._start_job(self.hunt.run(mgr, *job, instance))
 
+    async def _learn(self, mgr, repo: dict) -> None:
+        """Titles and merges for the overview. It is only shown: its trouble never stops the desk."""
+        from glyph.github import desk_history
+        try:
+            await desk_history.learn(self.db, mgr, repo, self._open.get(repo["slug"]) or {}, self._learned)
+        except Exception:                                  # noqa: BLE001 — see above
+            traceback.print_exc()
+
     async def _has_work(self, repo: dict) -> bool:
         fixing = repo.get("desk_mode") == "fix"
         if fixing and repo.get("desk_hunt") and not braked(repo):
@@ -359,6 +370,7 @@ class IssueDesk:
                                  "error": got.get("error") or "GitHub did not answer"}
             return
         issues = sorted(got["issues"], key=lambda i: (i.get("created_at") or "", i["number"]))
+        self._open[slug] = {i["number"]: i for i in issues}
         rows = await self.db.list_desk_issues(slug)
         known = {r["number"] for r in rows}
         skipped: dict[int, str] = {}
@@ -449,9 +461,10 @@ class IssueDesk:
                 if NEEDS_HUMAN in (issue.get("labels") or []):
                     continue                    # a person has it until they take the label off
                 # Handed back: the rounds start over, or the first failed test after a person's word
-                # would hand it straight back (30/11: #1 came back at fix round 3 of 3).
-                await self.db.put_desk_issue(slug, n, state="answered", round=0, fix_round=0)
-                state = "answered"
+                # would hand it straight back (30/11: #1 came back at fix round 3 of 3). What the Tester
+                # found goes with it: an answer on its way to a fix has its old reason cleared (1/1 2027).
+                state = "queued-fix" if row.get("reason") and repo.get("desk_mode") == "fix" else "answered"
+                await self.db.put_desk_issue(slug, n, state=state, round=0, fix_round=0)
             comments = await mgr.issue_comments(slug, n)
             if not comments.get("ok"):
                 continue

@@ -48,6 +48,7 @@ CLI_COVERED = {
     ("POST", "/api/github/repos/{slug}/branches"): "glyph desk-branches <slug> --create <name>",
     ("GET", "/api/github/repos/{slug}/hunts"): "glyph desk-hunts <slug>",
     ("GET", "/api/projects/{project_id}/desk"): "glyph desk-status <project_id>",
+    ("GET", "/api/projects/{project_id}/desk/history"): "glyph desk-history <project_id>",
     ("GET", "/api/github/status"): "glyph github status",
     ("POST", "/api/github/app/manual"): "glyph github connect <owner> --app-id --key-file",
     ("DELETE", "/api/github/app/{owner}"): "glyph github disconnect <owner>",
