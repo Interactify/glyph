@@ -1,17 +1,15 @@
 from glyph import server
 from glyph import cli
 
+from tests.backend.route_listing import app_routes
+
 
 def _backend_paths():
     paths = set()
-    for r in server.app.routes:
-        methods = getattr(r, "methods", None)
-        path = getattr(r, "path", None)
-        if not methods or not path:
-            continue
-        for m in methods:
+    for r in app_routes(server.app):
+        for m in r.methods:
             if m in ("GET", "POST", "PATCH", "DELETE", "PUT"):
-                paths.add((m, path))
+                paths.add((m, r.path))
     return paths
 
 

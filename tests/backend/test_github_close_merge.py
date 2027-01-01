@@ -18,6 +18,7 @@ from glyph.github import manager as manager_mod
 from glyph.github.manager import RepoManager
 from glyph.persistence.db import Database
 from glyph.tools.github import GithubArgs, GithubTool
+from tests.backend.route_listing import app_routes
 
 
 @pytest.fixture(scope="module")
@@ -629,5 +630,5 @@ async def test_the_agents_merge_reuses_the_improve_boards_backend_path(db, tmp_p
     assert seen[1][0] == "close_issue"
 
     from glyph import server
-    paths = {getattr(r, "path", "") for r in server.app.routes}
+    paths = {r.path for r in app_routes(server.app)}
     assert not any(p.endswith(("/close", "/reopen")) and "github" in p for p in paths)

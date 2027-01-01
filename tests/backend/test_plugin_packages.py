@@ -22,13 +22,13 @@ import types
 from pathlib import Path
 
 import pytest
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 import glyph
 import glyph.plugins
 from glyph.plugins import builtin, packages
 from glyph.plugins.packages import SettingsSection
+from tests.backend.route_listing import app_routes
 
 PINS = Path(__file__).parent / "plugin_pins"
 GLYPH_DIR = Path(glyph.__file__).parent
@@ -96,8 +96,8 @@ def live_registry(mp, *, image: bool = False) -> list[str]:
 
 def live_routes() -> list:
     from glyph import server
-    return [[r.path, sorted(r.methods or ()), r.endpoint.__name__]
-            for r in server.app.routes if isinstance(r, APIRoute)]
+    return [[r.path, sorted(r.methods), r.endpoint.__name__]
+            for r in app_routes(server.app) if r.is_api]
 
 
 def live_skills() -> list:

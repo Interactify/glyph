@@ -17,6 +17,7 @@ import glyph.agent.llm as _llm
 from glyph import model_servers as ms
 from glyph.agent.llm import OllamaClient
 from glyph.model_servers import ModelServer
+from tests.backend.route_listing import app_routes
 
 
 @pytest.fixture(autouse=True)
@@ -144,7 +145,7 @@ def test_the_route_is_registered_and_does_no_io(monkeypatch):
     async def never(*a, **k):
         raise AssertionError("the load route asked a model server")
     monkeypatch.setattr(ms, "fetch_models", never)
-    paths = {(m, r.path) for r in server.app.routes for m in getattr(r, "methods", ()) or ()}
+    paths = {(m, r.path) for r in app_routes(server.app) for m in r.methods}
     assert ("GET", "/api/model-servers/load") in paths
     assert asyncio.run(server.model_servers_load())["servers"][0]["id"] == "sparks"
 
