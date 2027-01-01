@@ -187,7 +187,7 @@ export type DeskRepoView = {
 /** How Glyph sets this repository up for its runs: what its files asked for, and what proved it. */
 export type DeskSetup = {
   state: 'ready' | 'missing' | 'running'; why: string; versions: { what: string; file: string }[]
-  passed: number; failed: number; no_tests: boolean; at: number | null; session_id: string
+  passed: number; failed: number; no_tests: boolean; checks?: string[]; at: number | null; session_id: string
 }
 // How the app came up for the desk's last run of a repository (memory only on the server).
 export type DeskApp = { at: number; url: string; why: string; containers_down?: string[] }

@@ -52,6 +52,7 @@ class SetupProof:
     failing: list[str] = field(default_factory=list)
     why: str = ""                   # not ok: what stopped it; ok: a suite that gave no result
     no_tests: bool = False
+    uncounted: list[str] = field(default_factory=list)      # checks that passed and name no number
 
 
 # ---- what a recipe may do -------------------------------------------------------------------------
@@ -418,6 +419,8 @@ async def prove(root: str, recipe: Recipe, run=None) -> SetupProof:
             silent.append(f"`{check['name']}` gave no result: {ran.tail}")
             continue
         passed, failed = counts(ran.output)
+        if ran.passed and not passed:
+            got.uncounted.append(check["name"])
         got.ok = True
         got.passed += passed
         got.failed += failed

@@ -166,3 +166,10 @@ def test_the_failure_line_is_the_error_and_not_the_pointer_to_a_log():
     assert dr.failure_line("something\nbroke here\n") == "broke here" and dr.failure_line("") == ""
     npm = "npm error code ERESOLVE\nnpm error ERESOLVE could not resolve\nnpm error A complete log of this run is in: x"
     assert dr.failure_line(npm) == "npm error ERESOLVE could not resolve"
+
+
+async def test_a_check_that_passes_without_counting_is_named_not_called_zero_tests(copy):
+    """1/1: a repository whose `npm test` is `tsc && eslint`: it passed, and read as "0 tests ran"."""
+    got = await dr.prove(str(copy), recipe(install=[{
+        "cmd": "mkdir -p env/bin && printf '#!/bin/sh\\nexit 0\\n' > env/bin/pytest && chmod +x env/bin/pytest"}]))
+    assert got.ok and (got.passed, got.failed) == (0, 0) and got.uncounted == ["pytest"]

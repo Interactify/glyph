@@ -207,6 +207,7 @@ function SetupLine({ slug, setup, projectId, onOpenSession }: {
   }
   const from = setup.versions.map((v) => `${v.what} (${v.file})`).join(', ')
   const ran = setup.no_tests ? 'no tests to prove it with'
+    : setup.passed + setup.failed === 0 ? `${(setup.checks ?? []).join(', ') || 'its tests'} passed`
     : `${(setup.passed + setup.failed).toLocaleString('en-US')} tests ran${setup.failed ? `, ${setup.failed} fail on this branch` : ''}`
   return (
     <div className="flex items-center gap-2 text-[var(--faint)]" data-desk-setup="ready">

@@ -113,14 +113,15 @@ class SetupStage:
         row = await self.desk.db.get_desk_setup(slug)
         if slug in self.active:
             return {"state": "running", "why": self.active[slug], "versions": [], "passed": 0, "failed": 0,
-                    "no_tests": False, "at": None, "session_id": (row or {}).get("session_id") or ""}
+                    "no_tests": False, "checks": [], "at": None, "session_id": (row or {}).get("session_id") or ""}
         if row is None or row["state"] not in ("ready", "missing"):
             return None
         proof, recipe = json.loads(row["proof"] or "{}"), json.loads(row["recipe"] or "{}")
         return {"state": row["state"], "why": row["why"],
                 "versions": [{"what": v["what"], "file": v["file"]} for v in recipe.get("versions") or []],
                 "passed": proof.get("passed", 0), "failed": proof.get("failed", 0),
-                "no_tests": bool(proof.get("no_tests")), "at": row["at"], "session_id": row["session_id"] or ""}
+                "no_tests": bool(proof.get("no_tests")), "checks": proof.get("checks") or [],
+                "at": row["at"], "session_id": row["session_id"] or ""}
 
     # ---- a copy for a run --------------------------------------------------------------------------
     async def prepare(self, repo: dict, path: str) -> tuple[str, str]:
@@ -203,7 +204,7 @@ class SetupStage:
             if not proof.ok:
                 why, feedback = proof.why, _failed(proof)
                 continue
-            if best is None or proof.passed > best[1].passed:
+            if best is None or _score(proof) > _score(best[1]):
                 best = (recipe, proof)
             if not (proof.failed or proof.why) or asked_failing:
                 break
@@ -235,7 +236,8 @@ class SetupStage:
     async def _keep(self, slug: str, path: str, recipe: Recipe, proof: SetupProof) -> None:
         await self.desk.db.put_desk_setup(
             slug, state="ready", why=proof.why[:1500], recipe=recipe.model_dump_json(), at=self.desk.clock(),
-            proof=json.dumps({"passed": proof.passed, "failed": proof.failed, "no_tests": proof.no_tests}),
+            proof=json.dumps({"passed": proof.passed, "failed": proof.failed, "no_tests": proof.no_tests,
+                              "checks": proof.uncounted}),
             fingerprint=watched(path, recipe))
 
     async def recover(self, repo: dict) -> None:
@@ -256,6 +258,10 @@ def _recipe(row: dict | None) -> Recipe | None:
 
 def _kept(row: dict | None) -> Recipe | None:
     return _recipe(row) if row and row["state"] in ("ready", "due") else None
+
+
+def _score(proof: SetupProof) -> int:
+    return proof.passed + len(proof.uncounted)
 
 
 def _failed(proof: SetupProof) -> str:

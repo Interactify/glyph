@@ -198,6 +198,12 @@ describe('DeskStatus — never live-looking over stale data', () => {
     expect(api.retrySetup).toHaveBeenCalledWith('example__acme-api')
   })
 
+  it('a check that gives no number is named', async () => {
+    ;(api.getDesk as any).mockResolvedValue(view([repo({ setup: setup({ passed: 0, failed: 0, checks: ['npm test'] }) } as never)]))
+    render(<DeskStatus projectId="p1" />)
+    expect(await screen.findByText(/README\.md\) · npm test passed/)).toBeInTheDocument()
+  })
+
   it('a repository without tests is not said to be proven', async () => {
     ;(api.getDesk as any).mockResolvedValue(view([repo({ setup: setup({ no_tests: true, passed: 0, failed: 0, versions: [] }) } as never)]))
     render(<DeskStatus projectId="p1" />)
