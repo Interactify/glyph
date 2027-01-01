@@ -217,3 +217,30 @@ async def test_a_repository_without_python_tests_gets_no_environment(tmp_path):
     async def run(cmd, cwd=None):
         raise AssertionError(cmd)
     assert await prepare_dependencies(str(tmp_path), run=run) == ""
+
+
+async def test_the_install_goes_on_to_a_python_the_packages_exist_for(tmp_path):
+    """1/1: the newest Python on the machine was 3.15, and a dependency had no build for it yet."""
+    from glyph.github.desk_checkout import prepare_dependencies
+    path, tried = _py_repo(tmp_path), []
+
+    async def run(cmd, cwd=None):
+        assert not (path / "backend" / ".venv").exists()          # nothing left of the try before
+        tried.append(cmd)
+        (path / "backend" / ".venv").mkdir()
+        return (0, "") if len(tried) == 2 else (1, "you require CPython 3.15, but we only found wheels for cp311")
+    assert "environment is in" in await prepare_dependencies(str(path), run=run)
+    assert len(tried) == 2 and tried[0] != tried[1]
+    assert "3.15" not in " ".join(tried)
+
+
+async def test_a_repository_that_pins_its_python_is_asked_first(tmp_path):
+    from glyph.github.desk_checkout import prepare_dependencies
+    path, tried = _py_repo(tmp_path), []
+    (path / ".python-version").write_text("3.10.4\n")
+
+    async def run(cmd, cwd=None):
+        tried.append(cmd)
+        return 0, ""
+    await prepare_dependencies(str(path), run=run)
+    assert "3.10" in tried[0]

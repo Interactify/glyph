@@ -185,6 +185,17 @@ async def test_a_hunt_files_at_most_up_to_the_open_cap(env):
     assert len(env.gh.created_issues) == 2
 
 
+async def test_finds_a_person_has_to_look_at_do_not_stop_the_hunt(env):
+    """1/1: two given-up fixes and one open PR filled the cap, and Autopilot stood still for 13 hours."""
+    for n in (31, 32, 33):
+        env.gh.add_issue(n, author="glyph-bot", assoc="COLLABORATOR")
+        env.gh.issues[n]["title"] = f"An older unrelated find about exports {n}"
+        env.gh.labels[n] |= {"glyph:found", "glyph:needs-human"}
+        await env.db.put_desk_issue("o__r", n, state="needs-human")
+    await run(env)
+    assert len(env.gh.created_issues) == 1
+
+
 async def test_hunt_prepares_dependencies_and_tells_run_its_copy(env):
     prepared = []
 

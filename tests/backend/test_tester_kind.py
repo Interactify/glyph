@@ -8,6 +8,8 @@ from glyph.agent.engine import _run_kind_blocked_tools, pushes_when_asking
 from glyph.knowledge.surfaces import Account
 from glyph.tools.base import ToolRegistry
 from glyph.tools.browser import BrowserTool
+import pytest
+
 from glyph.tools.report_test import ReportTestArgs, ReportTestTool
 
 
@@ -36,5 +38,9 @@ def test_wire_test_ignores_other_kinds(tmp_path):
 
 async def test_report_test_shape():
     args = ReportTestArgs(passed=True, summary="works", findings=[
-        {"claim": "Saving works", "evidence": [{"kind": "browser_text", "quote": "Saved successfully"}]}])
-    assert (await ReportTestTool().run(args))["report"]["passed"] is True
+        {"claim": "Saving works", "kind": "works", "evidence": [{"kind": "browser_text", "quote": "Saved successfully"}]}])
+    report = (await ReportTestTool().run(args))["report"]
+    assert report["passed"] is True and report["findings"][0]["kind"] == "works"
+    with pytest.raises(ValueError):                # what a finding means for the fix is never left out
+        ReportTestArgs(passed=False, summary="s", findings=[
+            {"claim": "c", "evidence": [{"kind": "browser_text", "quote": "q"}]}])

@@ -140,16 +140,33 @@ def check_report(report: dict, *, events: list[dict], clone: str, sha: str, slug
                    reproduced=bool(report.get("reproduced")), summary=(report.get("summary") or "").strip())
 
 
+_BLOCKING = {"problem_remains", "regression"}
+
+
 def tester_verdict(report: dict, *, events: list[dict], clone: str, sha: str, slug: str) -> tuple[str, Checked]:
     """'pass', 'fail' or 'inconclusive' — a verdict counts only with evidence that survives the same
     checks as an investigation's (plus this run's non-denied shell output, since Testers verify fixes
-    with curl, builds and test runners). A Tester that shows nothing must not merge, nor burn a round."""
+    with curl, builds and test runners). A Tester that shows nothing must not merge, nor burn a round.
+
+    The findings' `kind` decides, not the flag: only a remaining problem or a regression fails a fix. A
+    Tester told to look for weaknesses finds new ones every round (1/1: two fixes grew to 374 and 682
+    lines and were given up with the issue itself solved); the rest is kept in `extra["notes"]`."""
     checked = check_report({"findings": report.get("findings") or [], "reproduced": True,
                             "summary": report.get("summary") or ""},
                            events=events, clone=clone, sha=sha, slug=slug, include_shell=True)
     if not checked.kept:
         return "inconclusive", checked
-    return ("pass" if report.get("passed") else "fail"), checked
+    kinds = {f.get("claim"): f.get("kind") or "" for f in report.get("findings") or [] if isinstance(f, dict)}
+    blocking = [k for k in checked.kept if kinds.get(k.claim) in _BLOCKING]
+    if blocking:
+        checked.kept = blocking                # what the Worker is sent
+        return "fail", checked
+    if set(kinds.values()) & _BLOCKING:        # said, but not shown
+        return "inconclusive", checked
+    if not report.get("passed") and "" in {kinds.get(k.claim, "") for k in checked.kept}:
+        return "fail", checked
+    checked.extra["notes"] = [k.claim for k in checked.kept if kinds.get(k.claim) == "note"]
+    return "pass", checked
 
 
 #: Marker attributes the fix stages add (steps 3–5): the fix round, the PR, who gave a go, the

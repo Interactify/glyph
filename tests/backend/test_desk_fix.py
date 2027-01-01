@@ -587,3 +587,27 @@ async def test_a_fix_nobody_could_test_leaves_the_count_alone(env):
     await run(env)
     assert await state(env, 5) == "proposed"
     assert (await env.db.get_github_repo("o__r"))["desk_failures"] == 1
+
+
+async def test_what_the_tester_only_noticed_is_told_in_the_pr_and_does_not_stop_it(env):
+    real_tester(env)
+    ev = [{"kind": "command", "quote": "PASS saving works again"}]
+    env.engine.reports["test_pr"] = {"passed": False, "summary": "gone", "findings": [
+        {"claim": "Saving works", "kind": "works", "evidence": ev},
+        {"claim": "An unused helper ignores empty titles", "kind": "note", "evidence": ev}]}
+    env.gh.add_issue(1)
+    await run(env, 2)
+    assert await state(env) in ("shipped", "closed")
+    body = next(p["body"] for p in env.gh.prs.values() if p["head"] == "glyph/fix-1")
+    assert "An unused helper ignores empty titles" in body and "Saving works" not in body
+
+
+def test_the_runs_are_told_to_keep_to_the_issue_and_leave_the_whole_suite_to_glyph():
+    from glyph.github.desk_fix import fix_directive
+    from glyph.github.desk_test import test_directive as directive
+    issue = {"number": 1, "title": "t", "body": "b"}
+    test = directive(issue, where="locally", found="", diff="", app_url="", app_reason="", checks=[])
+    fix = fix_directive(issue, [], branch="beta", found="", tester="", app_url="", app_reason="", checks=[])
+    assert "`note`" in test and "a call nobody makes" in test
+    assert "smallest change" in fix
+    assert all("complete test suite" in t for t in (test, fix))
