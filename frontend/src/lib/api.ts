@@ -195,6 +195,25 @@ export type DeskView = {
   ok: boolean; poll_seconds: number; error: { at: number; error: string } | null; repos: DeskRepoView[]
   start_containers?: boolean
 }
+/** One run behind a step: `outcome` is what it reported — a Tester's `passed` or `problems`, `done` for the
+ *  rest, `none` when it ended without a report, '' while it runs. */
+export type DeskRun = {
+  id: string; kind: 'investigate' | 'fix' | 'test_pr' | 'hunt' | 'setup'; live: boolean
+  started: number | null; ended: number | null; outcome: 'passed' | 'problems' | 'done' | 'none' | ''; text: string
+}
+export type DeskHistoryIssue = {
+  type: 'issue'; slug: string; number: number; title: string; state: string; mode: DeskMode
+  group: 'now' | 'you' | 'merged' | 'closed' | 'off'; at: number; since: number | null; url: string
+  pr_number: number; pr_url: string; branch: string; opened_at: number | null; found: boolean; found_in: string
+  merged_at: number | null; added: number | null; deleted: number | null; stopped_why: string; runs: DeskRun[]
+}
+export type DeskHistoryItem = DeskHistoryIssue
+  | { type: 'hunt' | 'setup'; slug: string; at: number; area: string; filed: number[]; runs: DeskRun[] }
+/** Everything the desk made (GET /api/projects/{id}/desk/history), newest first; `totals` count it all. */
+export type DeskHistoryView = {
+  ok: boolean; more: number; items: DeskHistoryItem[]
+  totals: { found: number; merged: number; now: number; you: number; closed: number; off: number }
+}
 /** What the person picks: Fix issues is `fix`; Autopilot is `fix` that also finds its own bugs. */
 export type DeskChoice = DeskMode | 'autopilot'
 export type DeskSetting = { mode: DeskChoice; scope: 'all' | 'new'; branch: string; project_id: string }
@@ -1251,6 +1270,9 @@ export const api = {
   },
   async getDesk(projectId: string): Promise<DeskView> {
     return (await apiFetch(`${API}/api/projects/${projectId}/desk`)).json()
+  },
+  async getDeskHistory(projectId: string, limit: number): Promise<DeskHistoryView> {
+    return (await apiFetch(`${API}/api/projects/${projectId}/desk/history?limit=${limit}`)).json()
   },
   async getHunts(slug: string): Promise<{ ok: boolean; hunts?: DeskHunt[]; status?: DeskHuntStatus | null }> {
     return (await apiFetch(`${API}/api/github/repos/${slug}/hunts`)).json()

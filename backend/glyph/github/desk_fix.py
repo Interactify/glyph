@@ -14,7 +14,7 @@ import subprocess
 import traceback
 
 from glyph.github.desk_checkout import DeskCheckoutError
-from glyph.github.desk_proof import commit_fix, diff_stats, prove
+from glyph.github.desk_proof import _git, commit_fix, diff_stats, prove
 from glyph.github.desk_suite import regressions
 from glyph.github.desk_report import parse_marker, render_status
 
@@ -71,7 +71,7 @@ def last_report(events: list[dict], tool: str) -> dict | None:
 
 
 def fix_directive(issue: dict, comments: list[dict], *, branch: str, found: str, tester: str, app_url: str,
-                  app_reason: str, checks: list[str], setup: str = "") -> str:
+                  app_reason: str, checks: list[str], setup: str = "", previous: str = "") -> str:
     from glyph.github.desk import is_trusted
     people = [c for c in comments if not parse_marker(c.get("body") or "")]
     trusted = [c for c in people if is_trusted(c)]
@@ -102,13 +102,27 @@ def fix_directive(issue: dict, comments: list[dict], *, branch: str, found: str,
     if found:
         parts.append("What Glyph found when it investigated:\n" + _fence(found))
     if tester:
-        parts.append("The Tester found this wrong with the previous fix — fix it this round:\n" + _fence(tester))
+        parts.append("The Tester found this wrong with the previous fix — fix it this round:\n" + _fence(tester)
+                     + (f"\n{previous}" if previous else ""))
     parts.append(f"The app is running at {app_url} — the browser may only open that address."
                  if app_url else f"The app could not be started ({app_reason}); the browser opens nothing.")
     parts.append("The repository's own checks: " + (", ".join(checks) or "none") + ".")
     if setup:
         parts.append("Setup: " + setup + ".")
     return "\n\n".join(parts)
+
+
+async def previous_change(path: str, sha: str) -> str:
+    """Where the Worker finds the change the Tester's findings are about: every round starts from the
+    branch, so the change itself is not in the files. "" when it is in the branch, or there is none."""
+    if not sha:
+        return ""
+    there = (await _git(path, "cat-file", "-e", f"{sha}^{{commit}}"))[0] == 0
+    if there and (await _git(path, "merge-base", "--is-ancestor", sha, "HEAD"))[0] == 0:
+        return ""
+    return ("That fix is not in this copy, which is the branch as it is"
+            + (f"; read it with `git show {sha}`" if there else "")
+            + ". Make the whole fix again, without what the Tester found.")
 
 
 class FixStage:
@@ -220,7 +234,8 @@ class FixStage:
                                              path=path, url=url, model=await d._worker_model(repo),
                                              text=fix_directive(issue, comments, branch=branch, found=found,
                                                                 tester=row.get("reason") or "", app_url=url,
-                                                                app_reason=why, checks=checks, setup=setup))
+                                                                app_reason=why, checks=checks, setup=setup,
+                                                                previous=await previous_change(path, row.get("fix_sha") or "")))
                 outcome = await d._await_session(sid)
             if outcome in ("timeout", "gone"):
                 await self.stop(mgr, repo, row, instance, "the fix run timed out, or never started"

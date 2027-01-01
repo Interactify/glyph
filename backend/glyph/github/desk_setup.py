@@ -74,12 +74,15 @@ def setup_directive(path: str, tests: list[dict], *, before: Recipe | None = Non
     return "\n\n".join(parts)
 
 
+_READING = "reading how the repository is set up"
+
+
 class SetupStage:
     def __init__(self, desk, *, prove_fn=prove, install_fn=install):
         self.desk = desk
         self.prove_fn, self.install_fn = prove_fn, install_fn
         self._checked: dict[str, tuple[float, str]] = {}      # slug → (when, what was found)
-        self.active: dict[str, str] = {}                      # slug → what is being done, for the tab
+        self.active: dict[str, tuple[str, float]] = {}        # slug → (what is being done, since when), for the tab
 
     # ---- what the desk asks ------------------------------------------------------------------------
     async def status(self, mgr, repo: dict) -> str:
@@ -113,8 +116,9 @@ class SetupStage:
     async def describe(self, slug: str) -> dict | None:
         row = await self.desk.db.get_desk_setup(slug)
         if slug in self.active:
-            return {"state": "running", "why": self.active[slug], "versions": [], "passed": 0, "failed": 0,
-                    "no_tests": False, "checks": [], "at": None, "session_id": (row or {}).get("session_id") or ""}
+            why, since = self.active[slug]
+            return {"state": "running", "why": why, "versions": [], "passed": 0, "failed": 0,
+                    "no_tests": False, "checks": [], "at": since, "session_id": (row or {}).get("session_id") or ""}
         if row is None or row["state"] not in ("ready", "missing"):
             return None
         proof, recipe = json.loads(row["proof"] or "{}"), json.loads(row["recipe"] or "{}")
@@ -123,6 +127,9 @@ class SetupStage:
                 "passed": proof.get("passed", 0), "failed": proof.get("failed", 0),
                 "no_tests": bool(proof.get("no_tests")), "checks": proof.get("checks") or [],
                 "at": row["at"], "session_id": row["session_id"] or ""}
+
+    def _doing(self, slug: str, what: str) -> None:
+        self.active[slug] = (f"Setting up: {what}", self.desk.clock())
 
     # ---- a copy for a run --------------------------------------------------------------------------
     async def prepare(self, repo: dict, path: str) -> tuple[str, str]:
@@ -147,25 +154,34 @@ class SetupStage:
     async def run(self, mgr, repo: dict) -> None:
         from glyph.github.desk_checkout import DeskCheckoutError
         d, slug = self.desk, repo["slug"]
-        self.active[slug] = "Setting up: reading how the repository is set up"
+        self._doing(slug, _READING)
+        started = d.clock()
         try:
             path, _sha = await d.checkout(mgr, repo, repo.get("desk_branch") or "", home=d.home, sub="setup")
             await _fresh(path)
             row = await d.db.get_desk_setup(slug)
             await self._make(mgr, repo, path, _recipe(row))
         except DeskCheckoutError as e:
-            await d.db.put_desk_setup(slug, state="due", why=e.reason)       # tried again on a later pass
+            if not await self._works_since(slug, started):
+                await d.db.put_desk_setup(slug, state="due", why=e.reason)   # tried again on a later pass
         except Exception as e:                                # noqa: BLE001 — shown in the tab, never a loop
             traceback.print_exc()
-            await d.db.put_desk_setup(slug, state="missing", at=d.clock(), why=f"Glyph hit an error ({type(e).__name__})",
-                                      fingerprint=watched(path, None) if "path" in locals() else "")
+            if not await self._works_since(slug, started):
+                await d.db.put_desk_setup(slug, state="missing", at=d.clock(), why=f"Glyph hit an error ({type(e).__name__})",
+                                          fingerprint=watched(path, None) if "path" in locals() else "")
         finally:
             self.active.pop(slug, None)
             self._checked.pop(slug, None)
 
-    async def _prove(self, mgr, repo: dict, recipe: Recipe) -> SetupProof:
+    async def _works_since(self, slug: str, started: float) -> bool:
+        """This run already proved and kept a recipe: trouble in the second look does not undo it."""
+        row = await self.desk.db.get_desk_setup(slug)
+        return bool(row) and row["state"] == "ready" and (row["at"] or 0) >= started
+
+    async def _prove(self, mgr, repo: dict, recipe: Recipe, *, again: bool = False) -> SetupProof:
         d = self.desk
-        self.active[repo["slug"]] = "Setting up: running the tests in a fresh copy"
+        self._doing(repo["slug"], "running its tests again with what was missing" if again
+                    else "running its tests in a fresh copy")
         path, _sha = await d.checkout(mgr, repo, repo.get("desk_branch") or "", home=d.home, sub="setup-proof")
         await _fresh(path)
         return await self.prove_fn(path, recipe)
@@ -183,6 +199,7 @@ class SetupStage:
         best: tuple[Recipe, SetupProof] | None = None
         asked_missing = asked_failing = False
         for _try in range(MAX_TRIES):
+            self._doing(slug, _READING if best is None else _second_look(best[1]))
             report = await self._ask(repo, path, before, feedback)
             if report is None:
                 why, feedback = "the setup run ended without a recipe", ""
@@ -201,12 +218,15 @@ class SetupStage:
                             "(`which -a`), version managers in the home folder, and whether an installed version is "
                             "allowed by what the repository says. Report it missing again only if it really is.")
                 continue
-            proof = await self._prove(mgr, repo, recipe)
+            if best is not None and _does(recipe) == _does(best[0]):
+                break                                         # the same again: it is proved already
+            proof = await self._prove(mgr, repo, recipe, again=best is not None)
             if not proof.ok:
                 why, feedback = proof.why, _failed(proof)
                 continue
             if best is None or _score(proof) > _score(best[1]):
                 best = (recipe, proof)
+                await self._keep(slug, path, *best)           # now: a restart during the second look keeps it
             if not (proof.failed or proof.why) or asked_failing:
                 break
             asked_failing = True
@@ -217,7 +237,6 @@ class SetupStage:
                         "the whole recipe with what was missing. When none do, report the same recipe again.\n\n"
                         + named + (f"\n\n{proof.why}" if proof.why else ""))
         if best is not None:
-            await self._keep(slug, path, *best)
             return
         await self.desk.db.put_desk_setup(slug, state="missing", why=why[:1500], recipe="", proof="",
                                           fingerprint=watched(path, None), at=self.desk.clock())
@@ -225,11 +244,10 @@ class SetupStage:
     async def _ask(self, repo: dict, path: str, before: Recipe | None, feedback: str) -> dict | None:
         from glyph.github.desk_fix import last_report
         d, slug = self.desk, repo["slug"]
-        self.active[slug] = "Setting up: reading how the repository is set up"
         sid = await d._start_session(repo, None, kind=KIND, title=f"🧰 setup · {slug}", path=path, url="",
                                      model=await d._worker_model(repo),
                                      text=setup_directive(path, _tests(path), before=before, feedback=feedback))
-        await d.db.put_desk_setup(slug, state="due", session_id=sid)
+        await d.db.put_desk_setup(slug, session_id=sid)
         if await d._await_session(sid) in ("timeout", "gone"):
             return None
         return last_report(await d.db.get_tool_events(sid), "report_setup")
@@ -242,9 +260,9 @@ class SetupStage:
             fingerprint=watched(path, recipe))
 
     async def recover(self, repo: dict) -> None:
-        """A setup a restart cut off starts over; the run it left in the queue is stopped."""
+        """The run a restart cut off is stopped. Without a recipe that works the setup starts over."""
         row = await self.desk.db.get_desk_setup(repo["slug"])
-        if row is None or row["state"] != "due" or not row["session_id"]:
+        if row is None or not row["session_id"]:
             return
         s = await self.desk.db.get_session(row["session_id"])
         if s and (s.get("status") or "") not in ("done", "error", "stopped"):
@@ -259,6 +277,16 @@ def _recipe(row: dict | None) -> Recipe | None:
 
 def _kept(row: dict | None) -> Recipe | None:
     return _recipe(row) if row and row["state"] in ("ready", "due") else None
+
+
+def _does(recipe: Recipe) -> tuple:
+    """What a recipe does to a copy, without how it is explained."""
+    return recipe.install, recipe.build, recipe.path
+
+
+def _second_look(proof: SetupProof) -> str:
+    return (f"it works, {proof.passed:,} tests passed; checking whether the {proof.failed:,} that failed lack something"
+            if proof.failed else "it works; checking why some tests gave no result")
 
 
 def _score(proof: SetupProof) -> int:
