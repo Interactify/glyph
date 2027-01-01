@@ -14,7 +14,6 @@ import re
 import traceback
 
 from glyph.github.desk_accounts import USER, glyph_accounts
-from glyph.github.desk_checkout import prepare_dependencies
 from glyph.github.desk_fix import FOUND, last_report
 from glyph.github.desk_report import _evidence_line, check_report
 from glyph.tools.report_investigation import environment_talk
@@ -245,7 +244,6 @@ def hunt_directive(part: str, *, beta_url: str, checks: list[str], copy: str = "
 class HuntStage:
     def __init__(self, desk):
         self.desk = desk
-        self.prepare_deps = prepare_dependencies
         self._forced: set[str] = set()
         self._active: dict[str, dict] = {}
         self.status_by_slug: dict[str, dict] = {}
@@ -279,6 +277,10 @@ class HuntStage:
         total = len(area_state["areas"])
         now = self.desk.clock()
         done = total - len(_unhunted_in_sweep(area_state, now)) if total else 0
+        if waits := await self.desk.setup.missing(slug):
+            return {"state": "blocked", "reason": f"Waits for the setup: {waits.splitlines()[0][:200]}", "part": part,
+                    "open_found": None, "max_open_found": MAX_OPEN_FOUND, "next_at": None, "area": "",
+                    "areas_done": done, "areas_total": total}
         if cached:
             out = {**cached, "areas_done": done, "areas_total": total, "max_open_found": MAX_OPEN_FOUND}
             if slug in self._forced and out["state"] in ("resting", "retry_wait"):
@@ -421,7 +423,9 @@ class HuntStage:
         focus_area = ""
         try:
             path, sha = await d.checkout(mgr, repo, repo.get("desk_branch") or "", home=d.home, sub="hunt")
-            setup = await self.prepare_deps(path)
+            setup, why_not = await d.setup.prepare(repo, path)
+            if why_not:
+                raise RuntimeError(f"the copy could not be set up: {why_not}")
             from glyph.tools.repo_check import RepoCheckTool
             checks = [c["name"] for c in RepoCheckTool(root=path).available()]
             open_issues, closed_issues = await self._known_issues(mgr, slug)

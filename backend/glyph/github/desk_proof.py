@@ -9,8 +9,8 @@ repository's OWN check twice in a scratch worktree of the copy —
 — both with the branch's own copy of every file that defines what a check runs (desk_policy:
 check-definition), so a fix that rewrites `"test"` to `true` cannot prove itself.
 
-Ignored dependency folders (node_modules, vendor) are linked from the copy into the scratch tree:
-without them every check fails on "command not found", and a failure for that reason would read as
+What the copy's setup made (node_modules, vendor, .venv: desk_recipe) is linked into the scratch tree:
+without it every check fails on "command not found", and a failure for that reason would read as
 "the test shows the bug"."""
 from __future__ import annotations
 
@@ -22,16 +22,9 @@ import shutil
 import tempfile
 
 from glyph.github.desk_policy import DiffStats, Proof, categories, is_test_file
+from glyph.github.desk_recipe import build, env_at, made_by_install
 
 CHECK_TIMEOUT_S = int(os.environ.get("GLYPH_CHECK_TIMEOUT_S", "180"))
-_DEPENDENCY_DIRS = ("node_modules", "vendor", ".venv", "frontend/node_modules")
-
-
-def _dependency_dirs(root: str) -> list[str]:
-    """The ignored folders a scratch tree borrows — a Python project one level down has its own `.venv`."""
-    below = [os.path.relpath(p, root) for p in glob.glob(os.path.join(glob.escape(root), "*", ".venv"))]
-    return [*_DEPENDENCY_DIRS, *sorted(below)]
-
 
 #: Every git call in a Worker's copy runs with hooks and fsmonitor off: the copy holds what a model
 #: wrote, and a hook (or `core.fsmonitor = <cmd>`) would run it from Glyph's own git, unasked.
@@ -118,18 +111,22 @@ async def _scratch(path: str, sha: str) -> str:
     rc, _o, err = await _git(path, "worktree", "add", "--detach", "--force", where, sha)
     if rc != 0:
         raise RuntimeError(f"could not make a scratch tree: {err.strip()}")
-    for dep in _dependency_dirs(path):
-        src = os.path.join(path, dep)
-        dst = os.path.join(where, dep)
-        if os.path.isdir(src) and not os.path.exists(dst):
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
+    # What the copy's setup made: a folder is borrowed, a file (an `.env`, a database) is the tree's own.
+    for made in made_by_install(path):
+        src, dst = os.path.join(path, made.rstrip("/")), os.path.join(where, made.rstrip("/"))
+        if os.path.exists(dst):
+            continue
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if os.path.isdir(src):
             os.symlink(src, dst)
+        elif os.path.isfile(src):
+            shutil.copy2(src, dst)
     return where
 
 
 async def _drop_scratch(path: str, where: str) -> None:
-    for dep in _dependency_dirs(path):
-        link = os.path.join(where, dep)
+    for made in made_by_install(path):
+        link = os.path.join(where, made.rstrip("/"))
         if os.path.islink(link):
             os.unlink(link)
     await _git(path, "worktree", "remove", "--force", where)      # by path — never `worktree prune`
@@ -171,15 +168,6 @@ def _all_checks(root: str, *, include_build: bool = False) -> list[dict]:
     return checks
 
 
-def venv_pytest(root: str) -> str:
-    """The repository's own pytest — its `.venv` at the root or one level down — or ""."""
-    for pattern in (".venv", "*/.venv"):
-        for exe in sorted(glob.glob(os.path.join(glob.escape(root), pattern, "bin", "pytest"))):
-            if os.path.isfile(exe):
-                return exe
-    return ""
-
-
 def _import_roots(root: str) -> list[str]:
     """Where this tree's own Python packages live: each project folder, its `src` first."""
     found = []
@@ -192,15 +180,12 @@ def _import_roots(root: str) -> list[str]:
 
 
 def _resolve_check_cmd(where: str, check_name: str, cmd: str, test_files: list[str] | None = None) -> str:
-    """Use the repo's local venv pytest when present, and narrow pytest proofs to the fix's test files.
+    """Narrow pytest proofs to the fix's test files. Which pytest runs is the setup's PATH (desk_recipe).
 
-    The tree's own code comes first on the path: a linked `.venv` holds an editable install of the
+    The tree's own code comes first on the path: a borrowed `.venv` holds an editable install of the
     copy, i.e. the fix, and the branch's side would otherwise test the fix's code."""
     resolved = cmd
     if check_name == "pytest" or cmd.split()[:1] == ["pytest"]:
-        candidate = venv_pytest(where)
-        if candidate:
-            resolved = shlex.quote(candidate) + (cmd[len("pytest"):] if cmd.startswith("pytest") else "")
         py_tests = [f for f in (test_files or []) if f.endswith(".py") and os.path.isfile(os.path.join(where, f))]
         if py_tests:
             resolved = f"{resolved} {shlex.join(py_tests)}"
@@ -227,7 +212,10 @@ async def run_check(path: str, sha: str, check_name: str, *, overlay: dict[str, 
         cmd = _resolve_check_cmd(where, check_name, chosen["cmd"], test_files=test_files)
         try:
             async with asyncio.timeout(CHECK_TIMEOUT_S):
-                code, output = await run(cmd, cwd=where)
+                env = env_at(path, where)
+                code, output = await build(where, path, run)
+                if code == 0:
+                    code, output = await (run(cmd, cwd=where, env=env) if env else run(cmd, cwd=where))
         except TimeoutError:
             return False, f"timed out after {CHECK_TIMEOUT_S}s", False
         return code == 0, (output or "")[-4000:], True

@@ -795,6 +795,8 @@ class ShellTool(Tool):
         #: Folders a command may not name — the person's own checkouts, for an issue desk run that works
         #: in its own copy (agent/desk_kinds.own_copy_only).
         self.closed_roots: list[str] = []
+        #: (command, folder) -> why it may not run, or "" (the desk's setup run: agent/desk_kinds.wire_setup).
+        self.refuse = None
         # Set by the engine: async (force, key, prompt) -> str | None. Asked for the password when
         # a command needs it, keyed per machine so two servers don't share one slot; the password is
         # fed to sudo via stdin and never logged/persisted.
@@ -895,6 +897,10 @@ class ShellTool(Tool):
                 "truncated": False, "timed_out": False, "denied": True}
         if self.no_remote and opens_remote_shell(args.command):
             return {"ok": False, "exit_code": None, "stdout": "", "stderr": _NO_REMOTE_MSG,
+                    "truncated": False, "timed_out": False, "denied": True}
+        _why = self.refuse(args.command, args.workdir or self.cwd or "") if self.refuse else ""
+        if _why:
+            return {"ok": False, "exit_code": None, "stdout": "", "stderr": f"Refused: {_why}.",
                     "truncated": False, "timed_out": False, "denied": True}
         if self.secrets_closed:
             from glyph.tools.secret_files import SECRET_REFUSAL, names_secret_file

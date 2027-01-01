@@ -121,3 +121,18 @@ def test_it_says_when_the_brake_is_on_and_the_setting_releases_it(monkeypatch, t
         client.put("/api/github/repos/o__api/desk", json={"mode": "autopilot", "scope": "all", "branch": "beta",
                                                           "project_id": "p1"})
         assert braked() == 0
+
+
+def test_the_setup_is_shown_and_can_be_tried_again(monkeypatch, tmp_path):
+    with _client(monkeypatch, tmp_path) as client:
+        client.portal.call(_setup, server.app.state.db)
+        assert client.get("/api/projects/p1/desk").json()["repos"][0]["setup"] is None
+
+        async def missing(db):
+            await db.put_desk_setup("o__api", state="missing", why="needs PHP 8.3 (composer.json)", at=5.0)
+        client.portal.call(missing, server.app.state.db)
+        got = client.get("/api/projects/p1/desk").json()["repos"][0]["setup"]
+        assert got["state"] == "missing" and got["why"] == "needs PHP 8.3 (composer.json)"
+        assert client.post("/api/github/repos/o__api/setup/retry").json() == {"ok": True}
+        assert client.get("/api/projects/p1/desk").json()["repos"][0]["setup"] is None
+        assert client.post("/api/github/repos/nope/setup/retry").status_code == 404

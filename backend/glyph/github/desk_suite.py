@@ -20,8 +20,8 @@ import shlex
 from dataclasses import dataclass
 
 from glyph.github.desk_policy import categories
-from glyph.github.desk_proof import (_all_checks, _drop_scratch, _resolve_check_cmd, _scratch, _take, changed_files,
-                                     venv_pytest)
+from glyph.github.desk_proof import (_all_checks, _drop_scratch, _resolve_check_cmd, _scratch, _take, changed_files)
+from glyph.github.desk_recipe import build, env_at
 
 #: A whole suite, not one check: Glyph's own takes ~8 minutes on one core.
 SUITE_TIMEOUT_S = int(os.environ.get("GLYPH_SUITE_TIMEOUT_S", "1200"))
@@ -98,15 +98,20 @@ async def _run(path: str, sha: str, check: dict, *, overlay: dict[str, str], run
         if chosen is None:
             return None
         cmd = _resolve_check_cmd(where, chosen["name"], chosen["cmd"])
+        env = env_at(path, where)
         if _base_name(chosen) == "pytest":
             cmd += " -rfE"
             if only:
                 cmd += " " + shlex.join(sorted(only))
-            elif _has_xdist(where):
+            elif _has_xdist(env):
                 cmd += " -n auto"
         try:
             async with asyncio.timeout(SUITE_TIMEOUT_S):
-                code, output = await run(cmd, cwd=where)
+                code, output = await build(where, path, run)
+                if code == 0:
+                    code, output = await (run(cmd, cwd=where, env=env) if env else run(cmd, cwd=where))
+                elif _base_name(chosen) == "pytest":
+                    code = 2                          # not "tests failed": they never ran
         except TimeoutError:
             return _Run(None, f"did not finish in {SUITE_TIMEOUT_S}s")
         output = output or ""
@@ -117,9 +122,10 @@ async def _run(path: str, sha: str, check: dict, *, overlay: dict[str, str], run
         await _drop_scratch(path, where)
 
 
-def _has_xdist(root: str) -> bool:
+def _has_xdist(env: dict[str, str]) -> bool:
     import glob
-    exe = venv_pytest(root)
+    import shutil
+    exe = shutil.which("pytest", path=env["PATH"]) if env else None
     return bool(exe and glob.glob(os.path.join(os.path.dirname(os.path.dirname(exe)),
                                                "lib", "python*", "site-packages", "xdist")))
 

@@ -51,7 +51,7 @@ class Runner:
     def __init__(self, **answers):
         self.answers, self.calls = answers, []
 
-    async def __call__(self, cmd, cwd=None):
+    async def __call__(self, cmd, cwd=None, env=None):
         side = (Path(cwd) / "side").read_text()
         self.calls.append((side, cmd))
         mine = self.answers[side]
@@ -154,15 +154,16 @@ async def test_a_lint_that_already_fails_on_the_branch_neither_blocks_nor_waits(
 
 
 async def test_the_suite_runs_in_parallel_when_the_project_can(repo):
+    from glyph.github.desk_recipe import Recipe, install
     path = Path(repo[0])
-    (path / ".venv" / "bin").mkdir(parents=True)
-    (path / ".venv" / "bin" / "pytest").write_text("#!/bin/sh\n")
+    await install(str(path), Recipe(path=[".venv/bin"], install=[{"cmd": (
+        "mkdir -p .venv/bin && printf '#!/bin/sh\\n' > .venv/bin/pytest && chmod +x .venv/bin/pytest")}]))
     run = Runner(head=[pytest_out()])
     await regressions(*repo, run=run)
     assert "-n auto" not in run.calls[-1][1]
     (path / ".venv" / "lib" / "python3.12" / "site-packages" / "xdist").mkdir(parents=True)
     await regressions(*repo, run=run)
-    assert "-n auto" in run.calls[-1][1] and ".venv/bin/pytest" in run.calls[-1][1]
+    assert "-n auto" in run.calls[-1][1]
 
 
 @pytest.mark.parametrize("output,names", [

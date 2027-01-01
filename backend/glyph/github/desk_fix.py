@@ -13,7 +13,7 @@ import json
 import subprocess
 import traceback
 
-from glyph.github.desk_checkout import DeskCheckoutError, prepare_dependencies  # noqa: F401
+from glyph.github.desk_checkout import DeskCheckoutError
 from glyph.github.desk_proof import commit_fix, diff_stats, prove
 from glyph.github.desk_suite import regressions
 from glyph.github.desk_report import parse_marker, render_status
@@ -209,7 +209,10 @@ class FixStage:
             except DeskCheckoutError as e:
                 await self.stop(mgr, repo, row, instance, e.reason)
                 return
-            setup = await prepare_dependencies(path)
+            setup, why_not = await d.setup.prepare(repo, path)
+            if why_not:
+                await self.stop(mgr, repo, row, instance, f"the copy could not be set up: {why_not}")
+                return
             async with d._app(repo, path) as (url, why):
                 from glyph.tools.repo_check import RepoCheckTool
                 checks = [c["name"] for c in RepoCheckTool(root=path).available()]

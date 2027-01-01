@@ -1018,7 +1018,7 @@ class WorkItem:
 #: parses (improve/finalize.py), so pushing one to stop asking and "do it now" would replace the
 #: verdict with a report about acting instead — and these runs have their files tool set read-only,
 #: so the push could only ever make them ask again.
-_REPORT_ONLY_KINDS = ("review", "explore", "findings", "investigate", "test_pr", "hunt")
+_REPORT_ONLY_KINDS = ("review", "explore", "findings", "investigate", "test_pr", "hunt", "setup")
 #: Kinds that write but run unattended for the issue desk: stopping to ask a person is never the
 #: design there either — nobody is watching, and the desk ends the run on its report.
 _NEVER_ASKS_KINDS = ("fix",)
@@ -1184,6 +1184,9 @@ FIX_BLOCKED = INVESTIGATE_BLOCKED
 # TEST_PR_BLOCKED: the issue desk's Tester — its files are read-only; it may run what it needs to
 # judge a fix, the same as an investigation.
 TEST_PR_BLOCKED = INVESTIGATE_BLOCKED
+# SETUP_BLOCKED: the desk's setup run (github/desk_setup.py) — the same shell, in its own copy, with what
+# would change the machine refused (agent/desk_kinds.wire_setup).
+SETUP_BLOCKED = INVESTIGATE_BLOCKED
 # HUNT_BLOCKED: Glyph's own bug hunt on beta (github/desk_hunt.py) — report-only, no shell: it looks
 # at a shared environment, and nobody asked for it.
 HUNT_BLOCKED = (REVIEW_BLOCKED - {"browser"}) | {"preview", "whole_system", "computer"}
@@ -1264,6 +1267,8 @@ def _run_kind_blocked_tools(session, *, plan_mode: bool = False, is_plan_task: b
         blocked |= FIX_BLOCKED
     if kind == "test_pr":
         blocked |= TEST_PR_BLOCKED
+    if kind == "setup":
+        blocked |= SETUP_BLOCKED
     if kind == "hunt":
         blocked |= HUNT_BLOCKED
     if kind == "findings":
@@ -3982,7 +3987,7 @@ class Engine:
                          "work with it, and treat it as the authority on what this project is for:\n"
                          + _charter.strip()[:3000])
         if (plan_mode or _is_plan_task or _review_is or _explore_is or _findings_is or _ideas_is
-                or _survey_is or (session or {}).get("kind") in ("investigate", "test_pr", "hunt")):
+                or _survey_is or (session or {}).get("kind") in ("investigate", "test_pr", "hunt", "setup")):
             _files = registry.get("files")
             if _files is not None:
                 _files.read_only = True
@@ -4415,8 +4420,9 @@ class Engine:
         wire_investigate(registry, session, work_cwd,
                          getattr(self, "_run_origins", {}).get(item.session_id, set()),
                          accounts=getattr(self, "_run_accounts", {}).get(item.session_id))
-        from glyph.agent.desk_kinds import wire_accounts, wire_fix, wire_hunt, wire_test
+        from glyph.agent.desk_kinds import wire_accounts, wire_fix, wire_hunt, wire_setup, wire_test
         wire_accounts(registry, session)
+        wire_setup(registry, session, work_cwd)
         wire_hunt(registry, session, work_cwd,
                   getattr(self, "_run_origins", {}).get(item.session_id, set()),
                   accounts=getattr(self, "_run_accounts", {}).get(item.session_id))
