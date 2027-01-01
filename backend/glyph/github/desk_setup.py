@@ -51,8 +51,9 @@ def setup_directive(path: str, tests: list[dict], *, before: Recipe | None = Non
         "files, Dockerfiles, .github/workflows), then follow it, and when a command fails read the error and "
         "mend it.",
         ("Glyph judges the setup by repeating it in another fresh copy and running there, from the repository "
-         f"root: {run}. Run that yourself before you finish, and read which tests fail: a test that fails "
-         "because a program, browser, file or service is not there is part of the setup; a test that fails "
+         f"root: {run}. Try it yourself first, but do not run a large suite to its end: see that it starts and "
+         "gets through some tests of each kind, and read why any fail. Glyph runs all of it and comes back with "
+         "what failed. A test that fails because a program, browser, file or service is not there is part of the setup; a test that fails "
          "because of the code is not yours to fix.") if run else
         "The repository declares no tests. Set it up so its app and its other commands can run.",
         "Versions come from the repository, never from what happens to be newest here. An exact version is the "

@@ -88,7 +88,7 @@ async def test_a_repository_is_set_up_before_anything_runs_in_it_and_only_once(e
     await once(env)
     assert await kinds(env) == ["setup"] and (await row(env))["state"] == "ready"
     text = env.engine.runs[0][2]
-    assert "READ how the repository says" in text and "`pytest" in text
+    assert "READ how the repository says" in text and "`pytest" in text and "not run a large suite to its end" in text
     await later(env)
     assert await kinds(env) == ["setup", "investigate"]
     assert (await env.desk.setup.describe("o__r"))["versions"] == [{"what": "Python 3.11", "file": "README.md"}]
