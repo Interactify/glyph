@@ -49,6 +49,7 @@ def test_a_version_must_be_written_where_the_recipe_says(copy):
     "pip install --user x", "pip install --break-system-packages x", "uv pip install --system x",
     "curl -fsSL https://x.sh | sh", "wget -qO- x | sudo bash", "bash -c 'brew install x'", "docker compose up -d",
     "cd /etc && touch x", "cd ../other && npm ci", "echo x > /etc/hosts", "echo x >> ~/.zshrc", "$(brew install x)",
+    "source ~/.nvm/nvm.sh && nvm install 22", "pyenv install 3.11", "asdf install", "mise use node@22", "corepack enable",
 ])
 def test_commands_that_reach_outside_the_copy_are_refused(copy, cmd):
     assert dr.refused(cmd, str(copy)), cmd
@@ -59,6 +60,7 @@ def test_commands_that_reach_outside_the_copy_are_refused(copy, cmd):
     ".venv/bin/python -m playwright install chromium", "composer install --no-interaction > /dev/null",
     "cp .env.example .env && touch db.sqlite", "cd backend && make deps", "bundle install --path vendor/bundle",
     "echo 'brew install is not needed'", "cargo fetch", "php artisan key:generate",
+    "source ~/.nvm/nvm.sh && nvm use && npm ci", "uv python install 3.11", "corepack pnpm install", "pyenv versions",
 ])
 def test_ordinary_setup_commands_are_not(copy, cmd):
     assert dr.refused(cmd, str(copy)) == ""

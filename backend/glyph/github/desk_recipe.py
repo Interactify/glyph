@@ -73,6 +73,9 @@ def tools_env() -> dict[str, str]:
 
 _SYSTEM = {"sudo", "su", "doas", "brew", "port", "apt", "apt-get", "aptitude", "yum", "dnf", "pacman", "apk", "zypper",
            "snap", "launchctl", "systemctl", "service", "docker", "docker-compose", "podman"}
+#: Version managers keep their versions in the person's home. One that is installed may be used.
+_MANAGERS = {"nvm", "fnm", "n", "volta", "pyenv", "rbenv", "phpenv", "asdf", "mise", "rvm", "sdk", "rustup", "corepack"}
+_ADDS = {"install", "i", "enable", "add", "use", "global", "default", "upgrade", "update", "uninstall", "alias"}
 _SHELLS = {"sh", "bash", "zsh", "dash"}
 _PREFIXES = {"env", "command", "exec", "time", "nohup", "nice", "xargs", "then", "do", "else", "if", "while", "!", "{"}
 _WRITERS = {"rm", "mv", "cp", "ln", "mkdir", "touch", "tee", "install", "rsync", "chmod", "chown"}
@@ -145,6 +148,8 @@ def refused(cmd: str, root: str, cwd: str = "") -> str:
         program, args = os.path.basename(seg[0]), seg[1:]
         if program in _SYSTEM:
             return f"`{program}` changes the person's machine, not this copy"
+        if program in _MANAGERS and args and args[0] in _ADDS and (program, args[0]) not in (("nvm", "use"), ("fnm", "use")):
+            return f"`{program} {args[0]}` changes the versions installed for the person; use one that is there"
         if _global_install(program, args):
             return "it installs for the whole machine, not this copy"
         if program in _SHELLS:

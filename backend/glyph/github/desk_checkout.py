@@ -11,7 +11,6 @@ not reinstall the world each time."""
 from __future__ import annotations
 
 import os
-import re
 
 
 class DeskCheckoutError(Exception):
