@@ -207,7 +207,7 @@ def test_the_route_answers_for_the_project(monkeypatch, tmp_path):
 ])
 def test_a_report_becomes_one_line(text, line):
     got = desk_history.one_line(text)
-    assert len(got) <= 200 and (got == line if line is not None else got.endswith("…"))
+    assert len(got) <= 280 and (got == line if line is not None else got.endswith("…"))
 
 
 def test_a_fix_is_told_by_what_it_changed_not_by_what_was_searched():
@@ -215,6 +215,14 @@ def test_a_fix_is_told_by_what_it_changed_not_by_what_was_searched():
     text = "Searched for `a`, `b.c` and every caller. Read the engine. Added a boundary. Ran it."
     assert desk_history._outcome("fix", {"summary": text}) == ("done", "Added a boundary.")
     assert desk_history._outcome("fix", {"summary": "Searched for `a`."}) == ("done", "Searched for `a`.")
+
+
+def test_findings_that_do_not_say_what_they_are_are_not_shown_as_the_problem():
+    # Reports from before 1/1 2027 listed what worked among the findings, without a kind.
+    report = {"passed": False, "summary": "The example is fixed. A slow start still fails.",
+              "findings": [{"claim": "The original example is fixed"}, {"claim": "A slow start fails"}]}
+    assert desk_history._outcome("test_pr", report) == (
+        "problems", "The example is fixed. A slow start still fails.")
 
 
 def test_a_hunt_is_told_by_what_it_found():

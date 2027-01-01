@@ -41,12 +41,14 @@ def _sentences(text: str) -> list[str]:
     return re.split(r"(?<=[.!?])\s+(?=[A-Z`\"'(])", " ".join((text or "").split()))
 
 
-def one_line(text: str, limit: int = 200) -> str:
+def _cut(text: str, limit: int = 280) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= limit else text[:limit - 1].rsplit(" ", 1)[0] + "…"
+
+
+def one_line(text: str) -> str:
     """The first sentence, cut at a word when even that is long."""
-    first = _sentences(text)[0]
-    if len(first) <= limit:
-        return first
-    return first[:limit - 1].rsplit(" ", 1)[0] + "…"
+    return _cut(_sentences(text)[0])
 
 
 def _claims(claims: list[str]) -> str:
@@ -75,8 +77,9 @@ def _outcome(kind: str, report: dict | None) -> tuple[str, str]:
     if kind == "test_pr":
         bad = [f for f in findings if f.get("kind") in _BLOCKING]
         if bad or not report.get("passed"):
-            return "problems", _claims([f.get("claim") or "" for f in bad or findings]) or one_line(
-                report.get("summary") or "")
+            # Without a kind a finding may be something that works: then the summary tells it — all of it,
+            # since it often opens with what did work.
+            return "problems", _claims([f.get("claim") or "" for f in bad]) or _cut(report.get("summary") or "")
         return "passed", one_line(report.get("summary") or "")
     if kind == "hunt":
         return "done", _claims([f.get("claim") or "" for f in findings]) or "Found nothing it could show"

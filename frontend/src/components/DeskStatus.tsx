@@ -13,11 +13,11 @@ import { StatusGlyph } from './StatusGlyph'
 const POLL_MS = 20_000
 
 // The states the desk works in (a model run is going) — the rest wait on GitHub, a person or a turn.
-const BUSY = new Set(['investigating', 'fixing', 'testing', 'merging', 'deploying', 'beta-testing'])
+export const BUSY = new Set(['investigating', 'fixing', 'testing', 'merging', 'deploying', 'beta-testing'])
 // Glyph's turn next (queued for a run) — the rest of the non-busy states wait on a person or GitHub.
 const QUEUED = new Set(['queued', 'queued-fix', 'deploy-wait', 'revert-wait'])
 
-function markOf(state: string) {
+export function markOf(state: string) {
   if (BUSY.has(state)) return STATUS_GLYPH.running
   if (state === 'shipped') return STATUS_GLYPH.done
   if (state === 'stopped') return STATUS_GLYPH.stopped
@@ -53,12 +53,12 @@ export function stateWords(state: string, mode: DeskMode): string {
 
 const MODE_WORDS: Record<DeskMode, string> = { off: 'Off', investigate: 'Investigate', fix: 'Fix issues' }
 
-function clock(seconds: number): string {
+export function clock(seconds: number): string {
   const d = new Date(seconds * 1000)
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-function since(seconds: number | null): string {
+export function since(seconds: number | null): string {
   if (!seconds) return ''
   const s = Math.max(0, Date.now() / 1000 - seconds)
   if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min`
@@ -66,10 +66,14 @@ function since(seconds: number | null): string {
   return `${Math.round(s / 86400)} days`
 }
 
-export function DeskStatus({ projectId, onOpenSession, onOpenDesk, className = '' }: {
+export function DeskStatus({ projectId, onOpenSession, onOpenDesk, onView, issues = true, className = '' }: {
   projectId: string; onOpenSession?: (projectId: string, sessionId: string) => void
   /** Where the desk's own tab is, when this is shown somewhere else (Overview). */
   onOpenDesk?: () => void
+  /** Each answer, for what is shown beside this. */
+  onView?: (view: DeskView) => void
+  /** False where the issues have a list of their own (the desk's tab). */
+  issues?: boolean
   className?: string
 }) {
   const [view, setView] = useState<DeskView | null>(null)
@@ -81,13 +85,13 @@ export function DeskStatus({ projectId, onOpenSession, onOpenDesk, className = '
     setUnreachable(false)
     const load = () => {
       Promise.resolve().then(() => api.getDesk(projectId))
-        .then((v) => { if (live && v?.ok) { setView(v); setUnreachable(false) } })
+        .then((v) => { if (live && v?.ok) { setView(v); onView?.(v); setUnreachable(false) } })
         .catch(() => { if (live) setUnreachable(true) })
     }
     load()
     const id = setInterval(load, POLL_MS)
     return () => { live = false; clearInterval(id) }
-  }, [projectId])
+  }, [projectId, onView])
   if (!view || view.repos.length === 0) return null
   const minutes = Math.max(1, Math.round(view.poll_seconds / 60))
   return (
@@ -102,15 +106,15 @@ export function DeskStatus({ projectId, onOpenSession, onOpenDesk, className = '
         <div className="text-[var(--warn)]">The issue desk failed at {clock(view.error.at)}: {view.error.error}</div>
       )}
       {view.repos.map((r) => (
-        <DeskRepo key={r.slug} r={r} minutes={minutes} pollSeconds={view.poll_seconds} projectId={projectId}
+        <DeskRepo key={r.slug} r={r} minutes={minutes} pollSeconds={view.poll_seconds} projectId={projectId} issues={issues}
                   startContainers={!!view.start_containers} onOpenSession={onOpenSession} />
       ))}
     </div>
   )
 }
 
-function DeskRepo({ r, minutes, pollSeconds, projectId, startContainers, onOpenSession }: {
-  r: DeskRepoView; minutes: number; pollSeconds: number; projectId: string; startContainers: boolean
+function DeskRepo({ r, minutes, pollSeconds, projectId, startContainers, issues, onOpenSession }: {
+  r: DeskRepoView; minutes: number; pollSeconds: number; projectId: string; startContainers: boolean; issues: boolean
   onOpenSession?: (projectId: string, sessionId: string) => void
 }) {
   const name = r.slug.split('__').slice(1).join('__') || r.slug
@@ -148,7 +152,7 @@ function DeskRepo({ r, minutes, pollSeconds, projectId, startContainers, onOpenS
         </div>
       )}
       {r.setup && <SetupLine slug={r.slug} setup={r.setup} projectId={projectId} onOpenSession={onOpenSession} />}
-      {r.issues.map((i) => (
+      {issues && r.issues.map((i) => (
         <IssueLine key={i.number} i={i} mode={r.mode} setup={r.setup?.state} projectId={projectId} onOpenSession={onOpenSession} />
       ))}
       {r.skipped.map((s) => (
@@ -240,7 +244,7 @@ function AppLine({ app, startContainers }: { app: DeskApp; startContainers: bool
 
 // What stands still until the repository is set up: everything while the setup runs, only the fixes
 // when something is missing (an investigation goes on without).
-function waitsForSetup(state: string, setup?: DeskSetup['state']): boolean {
+export function waitsForSetup(state: string, setup?: DeskSetup['state']): boolean {
   return (state === 'queued-fix' && (setup === 'running' || setup === 'missing')) || (state === 'queued' && setup === 'running')
 }
 
