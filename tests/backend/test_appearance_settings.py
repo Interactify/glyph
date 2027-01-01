@@ -10,6 +10,8 @@ import inspect
 
 import pytest
 
+from tests.backend.route_listing import app_routes
+
 
 @pytest.fixture(autouse=True)
 def _restore_llm_settings():
@@ -110,7 +112,7 @@ async def appearance_db(tmp_path, monkeypatch):
 
 def test_the_appearance_route_is_a_put():
     from glyph.server import app
-    routes = {(r.path, m) for r in app.routes for m in getattr(r, "methods", set())}
+    routes = {(r.path, m) for r in app_routes(app) for m in r.methods}
     assert ("/api/settings/appearance", "PUT") in routes
 
 
