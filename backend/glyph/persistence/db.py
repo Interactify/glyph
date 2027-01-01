@@ -417,6 +417,15 @@ class Database:
             # Why the last run stopped, for the Issue desk tab only — never posted, and kept apart
             # from `reason`, which a fix round reads as what the Tester found.
             "ALTER TABLE issue_desk ADD COLUMN stopped_why TEXT DEFAULT ''",
+            # What GitHub knows of the issue and its PR, kept for the desk's overview (desk_history.learn):
+            # a finished issue is no longer in the passes, and it is shown with its title all the same.
+            "ALTER TABLE issue_desk ADD COLUMN title TEXT DEFAULT ''",
+            "ALTER TABLE issue_desk ADD COLUMN opened_at REAL",
+            "ALTER TABLE issue_desk ADD COLUMN found INTEGER DEFAULT 0",
+            "ALTER TABLE issue_desk ADD COLUMN found_in TEXT DEFAULT ''",
+            "ALTER TABLE issue_desk ADD COLUMN merged_at REAL",
+            "ALTER TABLE issue_desk ADD COLUMN added INTEGER",
+            "ALTER TABLE issue_desk ADD COLUMN deleted INTEGER",
             # A project's confirmed beta deploys: the person picked folder + command; `parts` (JSON) is
             # what it covers; `fingerprint` is what was confirmed — a changed script is asked again.
             "CREATE TABLE IF NOT EXISTS desk_deploy (id TEXT PRIMARY KEY, project_id TEXT, folder TEXT, "
@@ -1962,6 +1971,46 @@ class Database:
                 f"UPDATE issue_desk SET {sets}, updated_at = ? WHERE slug = ? AND number = ?",
                 (*fields.values(), _time.time(), slug, number))
         await self.conn.commit()
+
+    _DESK_FACTS = ("title", "opened_at", "found", "found_in", "merged_at", "added", "deleted")
+
+    async def note_desk_issue(self, slug: str, number: int, **facts) -> None:
+        """Facts about an issue the desk holds. Not a step in its work, so `updated_at` stays."""
+        bad = set(facts) - set(self._DESK_FACTS)
+        if bad:
+            raise ValueError(f"unknown issue_desk fact(s): {sorted(bad)}")
+        await self.conn.execute(
+            f"UPDATE issue_desk SET {', '.join(f'{k} = ?' for k in facts)} WHERE slug = ? AND number = ?",
+            (*facts.values(), slug, number))
+        await self.conn.commit()
+
+    async def list_desk_runs(self, project_id: str, kinds: list[str]) -> list[dict]:
+        """The project's sessions of these kinds, oldest first, with when each reported and last spoke."""
+        cur = await self.conn.execute(
+            "SELECT s.id, s.kind, s.title, s.status, s.working_dir, s.created_at, s.updated_at, "
+            "(SELECT MAX(started_at) FROM tool_events e WHERE e.session_id = s.id AND e.ok = 1 "
+            " AND e.tool LIKE 'report\\_%' ESCAPE '\\') AS reported_at, "
+            "(SELECT MAX(created_at) FROM messages m WHERE m.session_id = s.id) AS last_at "
+            f"FROM sessions s WHERE s.project_id = ? AND s.kind IN ({','.join('?' * len(kinds))}) "
+            "ORDER BY s.created_at, s.rowid", (project_id, *kinds))
+        return [dict(r) for r in await cur.fetchall()]
+
+    async def desk_reports(self, session_ids: list[str]) -> dict[str, dict]:
+        """Each session's report as its tool accepted it, from the last call that succeeded."""
+        out: dict[str, dict] = {}
+        for i in range(0, len(session_ids), 500):
+            chunk = session_ids[i:i + 500]
+            cur = await self.conn.execute(
+                "SELECT session_id, result_json FROM tool_events WHERE ok = 1 AND tool LIKE 'report\\_%' ESCAPE '\\' "
+                f"AND session_id IN ({','.join('?' * len(chunk))}) ORDER BY started_at, rowid", chunk)
+            for r in await cur.fetchall():
+                try:
+                    report = json.loads(r["result_json"] or "{}").get("report")
+                except (ValueError, AttributeError):
+                    continue
+                if isinstance(report, dict):
+                    out[r["session_id"]] = report
+        return out
 
     async def list_desk_issues(self, slug: str, state: str | None = None) -> list[dict]:
         if state is None:

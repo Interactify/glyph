@@ -134,6 +134,14 @@ class FakeGH:
         return {"ok": True, "number": open_[0] if open_ else None,
                 "body": self.prs[open_[0]]["body"] if open_ else ""}
 
+    async def pr_facts_rest(self, slug, number):
+        self.calls.append(("pr_facts", number))
+        p = self.prs.get(number)
+        if p is None:
+            return {"ok": False, "error": "HTTP 404"}
+        return {"ok": True, "merged_at": p.get("merged_at") or "", "additions": p.get("additions"),
+                "deletions": p.get("deletions")}
+
     async def update_pr_body(self, slug, number, body):
         self.prs[number]["body"] = body
         self.calls.append(("pr_body", number))

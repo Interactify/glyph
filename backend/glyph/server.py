@@ -9746,6 +9746,14 @@ async def project_desk(project_id: str):
             "error": getattr(desk, "last_error", None) if desk is not None else None, "repos": repos}
 
 
+@app.get("/api/projects/{project_id}/desk/history")
+async def project_desk_history(project_id: str, limit: int = 100):
+    """Everything the issue desk found, fixed, tested and merged for this project, newest first, each with
+    the runs behind it — finished work too, which `/desk` leaves out."""
+    from glyph.github.desk_history import history
+    return await history(app.state.db, project_id, limit=limit)
+
+
 @app.get("/api/projects/{project_id}/deploys")
 async def list_deploys(project_id: str):
     """`changed`: the script is no longer what the person confirmed. Said NOW, not only when a deploy

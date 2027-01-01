@@ -383,6 +383,26 @@ def cmd_desk_status(args):
             print(f"  #{i['number']}  skipped: {i['reason']}  {i['title']}")
 
 
+def cmd_desk_history(args):
+    """Everything the issue desk found, fixed, tested and merged for a project, newest first."""
+    from datetime import datetime
+    require_server()
+    with _client() as c:
+        res = c.get(f"/api/projects/{args.project_id}/desk/history", params={"limit": args.limit}).json()
+    t = res["totals"]
+    print(f"{t['found']} found by Glyph, {t['merged']} merged, {t['now']} in progress, {t['you']} waiting for you")
+    for i in res["items"]:
+        day = datetime.fromtimestamp(i["at"]).strftime("%Y-%m-%d %H:%M")
+        if i["type"] != "issue":
+            print(f"{day}  {i['type']}  {i.get('area') or ''}  " + ", ".join(f"#{n}" for n in i["filed"]))
+            continue
+        runs = ", ".join({"passed": "test passed", "problems": "test found problems"}.get(
+            r["outcome"], {"test_pr": "test"}.get(r["kind"], r["kind"])) for r in i["runs"])
+        print(f"{day}  #{i['number']}  {i['state']}  {i['title']}" + (f"  [{runs}]" if runs else ""))
+    if res["more"]:
+        print(f"… {res['more']} older (--limit)")
+
+
 def cmd_desk_branches(args):
     require_server()
     with _client() as c:
@@ -1139,6 +1159,11 @@ def build_parser() -> argparse.ArgumentParser:
     dst = sub.add_parser("desk-status", help="what the issue desk saw and does for a project")
     dst.add_argument("project_id")
     dst.set_defaults(func=cmd_desk_status)
+
+    dhi = sub.add_parser("desk-history", help="everything the issue desk found, fixed and merged for a project")
+    dhi.add_argument("project_id")
+    dhi.add_argument("--limit", type=int, default=100)
+    dhi.set_defaults(func=cmd_desk_history)
 
     db_ = sub.add_parser("desk-branches", help="list a repository's branches for the issue desk, or create one")
     db_.add_argument("slug")
