@@ -5,11 +5,11 @@ from __future__ import annotations
 import subprocess
 
 import pytest
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from glyph import server
 from glyph.plugins.computer import driver
+from tests.backend.route_listing import app_routes
 
 ROUTES = [("/api/computer/status", "GET", "computer_status"),
           ("/api/computer/install/plan", "GET", "computer_install_plan"),
@@ -18,7 +18,7 @@ ROUTES = [("/api/computer/status", "GET", "computer_status"),
 
 
 def test_the_four_routes_are_the_packages():
-    routes = {(r.path, m): r for r in server.app.routes if isinstance(r, APIRoute) for m in r.methods}
+    routes = {(r.path, m): r for r in app_routes(server.app) if r.is_api for m in r.methods}
     for path, method, name in ROUTES:
         r = routes[(path, method)]
         assert r.endpoint.__name__ == name

@@ -11,6 +11,8 @@ import importlib
 
 import pytest
 
+from tests.backend.route_listing import app_routes
+
 
 @pytest.mark.parametrize("mod", [
     "glyph.knowledge.atlas", "glyph.knowledge.atlas_project", "glyph.knowledge.atlas_tool",
@@ -29,15 +31,14 @@ def test_the_tool_is_not_registered():
 
 def test_no_atlas_routes():
     from glyph.server import app
-    assert not [r for r in app.routes if "atlas" in getattr(r, "path", "")]
+    assert not [r for r in app_routes(app) if "atlas" in r.path]
 
 
 def test_no_capability_routes():
     from glyph.server import app
-    assert not [r for r in app.routes if "capabilit" in getattr(r, "path", "")]
+    assert not [r for r in app_routes(app) if "capabilit" in r.path]
 
 
 def test_no_component_infer_route():
     from glyph.server import app
-    assert not [r for r in app.routes
-                if getattr(r, "path", "").endswith("/components/infer")]
+    assert not [r for r in app_routes(app) if r.path.endswith("/components/infer")]

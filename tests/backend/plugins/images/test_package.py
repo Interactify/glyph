@@ -6,9 +6,9 @@ from __future__ import annotations
 import importlib.util
 
 import pytest
-from fastapi.routing import APIRoute
 
 from glyph import server
+from tests.backend.route_listing import app_routes
 
 
 @pytest.mark.parametrize("old", ["glyph.images", "glyph.images.manager", "glyph.images.setup",
@@ -32,7 +32,7 @@ def test_the_image_declaration_is_the_packages():
 
 def test_the_image_status_route_is_the_packages_and_the_only_one():
     """The route ORDER is pinned by tests/backend/plugin_pins/routes.json."""
-    routes = {r.path: r for r in server.app.routes if isinstance(r, APIRoute)}
+    routes = {r.path: r for r in app_routes(server.app) if r.is_api}
     assert routes["/api/images/status"].endpoint.__module__ == "glyph.plugins.images.routes"
     assert not {"/api/images/setup", "/api/images/remove"} & set(routes)
     assert not hasattr(server, "image_manager") and not hasattr(server, "image_setup")

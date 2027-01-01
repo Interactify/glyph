@@ -6,6 +6,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from glyph import server
+from tests.backend.route_listing import app_routes
 
 
 def test_the_declaration_is_the_last_plugin():
@@ -15,7 +16,7 @@ def test_the_declaration_is_the_last_plugin():
 
 
 def test_the_routes_follow_the_image_routes():
-    paths = [r.path for r in server.app.routes if hasattr(r, "endpoint")]
+    paths = [r.path for r in app_routes(server.app) if r.endpoint]
     # The video package's routes sit between the two (discover() order), so they are skipped here.
     i = paths.index("/api/video/status")
     assert paths[i - 1] == "/api/images/status" and paths[i + 1] == "/api/sessions/{session_id}/videos/{tool_id}.mp4"
