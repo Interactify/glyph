@@ -173,3 +173,9 @@ async def test_a_check_that_passes_without_counting_is_named_not_called_zero_tes
     got = await dr.prove(str(copy), recipe(install=[{
         "cmd": "mkdir -p env/bin && printf '#!/bin/sh\\nexit 0\\n' > env/bin/pytest && chmod +x env/bin/pytest"}]))
     assert got.ok and (got.passed, got.failed) == (0, 0) and got.uncounted == ["pytest"]
+
+
+def test_a_version_is_a_name_and_a_number_not_a_story(copy):
+    long = [{"what": "Python 3.11 (installed at /opt/x and used for the run; the README's pin is for deploys)",
+             "file": "README.md", "quote": "make-env --python 3.11"}]
+    assert "only the name and version" in dr.problems(recipe(versions=long), str(copy))[0]

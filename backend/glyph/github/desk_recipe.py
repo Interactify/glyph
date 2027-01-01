@@ -26,7 +26,7 @@ STEP_TIMEOUT_S = int(os.environ.get("GLYPH_SETUP_STEP_TIMEOUT_S", "1200"))
 
 
 class Source(BaseModel):
-    what: str = Field(..., description="What the repository asks for, e.g. 'Python 3.11' or 'PHP 8.3'.")
+    what: str = Field(..., description="Only the name and version the repository asks for: 'Python 3.11', 'PHP 8.3'.")
     file: str = Field(..., description="The file in the repository that says so.")
     quote: str = Field(..., description="The words in that file, copied exactly.")
 
@@ -190,6 +190,8 @@ def problems(recipe: Recipe, root: str, person_roots: list[str] | tuple = ()) ->
     out = []
     for s in (*recipe.versions, *recipe.missing):
         text = _committed(root, s.file)
+        if len(s.what) > 40:
+            out.append(f"\"{s.what[:40]}…\": give only the name and version, like `Python 3.11`")
         if text is None:
             out.append(f"{s.what}: the repository has no file `{s.file}`")
         elif not _flat(s.quote) or _flat(s.quote) not in _flat(text):
