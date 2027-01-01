@@ -94,10 +94,11 @@ class SearchTool(Tool):
         self.max_calls: Optional[int] = None
         self._calls = 0
         self._attempts = 0          # every trip to the network, refunded or not
-        # Optional shared query->result cache (e.g. across a whole research run): identical
-        # queries from any sub-agent are searched once; the rest are served instantly. Cache
-        # hits are free — they neither count against max_calls nor re-fetch. Empty answers are
-        # never cached: engines come back, and one blocked minute must not become a fact.
+        # Optional shared query/page/result-count -> result cache (e.g. across a whole research
+        # run): identical searches from any sub-agent are searched once; the rest are served
+        # instantly. Cache hits are free — they neither count against max_calls nor re-fetch.
+        # Empty answers are never cached: engines come back, and one blocked minute must not
+        # become a fact.
         self.cache: Optional[dict] = None
 
     def _record_sources(self, results) -> None:
@@ -122,9 +123,8 @@ class SearchTool(Tool):
                 "No web search is configured — choose a search provider (browser, SearXNG or "
                 "Brave) in Settings.")}
         page = max(1, int(args.page or 1))
-        key = " ".join((args.query or "").lower().split())
-        if page > 1:
-            key = f"{key} #page {page}"
+        n = max(1, min(args.max_results, _MAX_RESULTS))
+        key = (" ".join((args.query or "").lower().split()), page, n)
         if self.cache is not None and key in self.cache:
             cached = self.cache[key]
             if self.seen_urls is not None:  # keep this sub-agent's browse-allowlist in sync
@@ -142,7 +142,6 @@ class SearchTool(Tool):
                 "back with anything. Work with what you have and say plainly in your answer that "
                 "the web search was not returning results.")}
 
-        n = max(1, min(args.max_results, _MAX_RESULTS))
         results, used, unavailable, reasons = await self._search(args.query, n, page)
 
         broadened_to = None
