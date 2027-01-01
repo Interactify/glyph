@@ -11,7 +11,6 @@ import re
 import traceback
 
 from glyph.github.desk_accounts import ADMIN, USER, glyph_accounts
-from glyph.github.desk_checkout import prepare_dependencies
 from glyph.github.desk_fix import FIXING, PROPOSED, SHIPPED
 from glyph.github.desk_test import findings_text
 
@@ -43,7 +42,6 @@ class BetaStage:
     def __init__(self, desk):
         self.desk = desk
         self.revert_commit = git_revert
-        self.prepare_deps = prepare_dependencies
         self.sign_in_attempts = SIGN_IN_ATTEMPTS
         self.sign_in_delay_s = SIGN_IN_RETRY_DELAY_S
         self.sleep = asyncio.sleep
@@ -85,7 +83,8 @@ class BetaStage:
                                 why="Glyph's beta account no longer signs in — make the accounts again here")
                 return
             path, _head = await d.checkout(mgr, repo, repo.get("desk_branch") or "", home=d.home, sub=f"beta-{n}")
-            setup = await self.prepare_deps(path)
+            setup, why_not = await d.setup.prepare(repo, path)
+            setup = setup or f"this copy could not be set up ({why_not[:600]}); beta itself is not affected"
             sha = row.get("fix_sha") or ""
             verdict, checked = "inconclusive", None
             for _try in range(2):

@@ -172,4 +172,41 @@ describe('DeskStatus — never live-looking over stale data', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Let Glyph go on' }))
     expect(await screen.findByText(/bad desk setting/)).toBeInTheDocument()
   })
+
+  const setup = (over: object = {}) => ({ state: 'ready', why: '', passed: 11038, failed: 28, no_tests: false, at: 1_800_000_000,
+    versions: [{ what: 'Python 3.11', file: 'README.md' }], session_id: 's7', ...over })
+
+  it('says how the repository was set up, from what, and that the tests ran', async () => {
+    ;(api.getDesk as any).mockResolvedValue(view([repo({ setup: setup() } as never)]))
+    render(<DeskStatus projectId="p1" />)
+    expect(await screen.findByText(/Setup ready · Python 3\.11 \(README\.md\) · 11,066 tests ran, 28 fail on this branch/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
+  it('a missing setup says what for, opens its run, and is tried again on a click', async () => {
+    ;(api.getDesk as any).mockResolvedValue(view([repo({ setup: setup({ state: 'missing', why: 'needs PHP 8.3 (composer.json)' }) } as never)]))
+    ;(api.retrySetup as any).mockResolvedValueOnce({ ok: false, error: 'issue desk is not running' }).mockResolvedValue({ ok: true })
+    const open = vi.fn()
+    render(<DeskStatus projectId="p1" onOpenSession={open} />)
+    expect(await screen.findByText(/Setup missing: needs PHP 8\.3 \(composer\.json\)\. Fixes and bug hunts wait\./)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Open setup run' }))
+    expect(open).toHaveBeenCalledWith('p1', 's7')
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText(/issue desk is not running/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('Trying again')).toBeInTheDocument()
+    expect(api.retrySetup).toHaveBeenCalledWith('example__acme-api')
+  })
+
+  it('a check that gives no number is named', async () => {
+    ;(api.getDesk as any).mockResolvedValue(view([repo({ setup: setup({ passed: 0, failed: 0, checks: ['npm test'] }) } as never)]))
+    render(<DeskStatus projectId="p1" />)
+    expect(await screen.findByText(/README\.md\) · npm test passed/)).toBeInTheDocument()
+  })
+
+  it('a repository without tests is not said to be proven', async () => {
+    ;(api.getDesk as any).mockResolvedValue(view([repo({ setup: setup({ no_tests: true, passed: 0, failed: 0, versions: [] }) } as never)]))
+    render(<DeskStatus projectId="p1" />)
+    expect(await screen.findByText(/Setup ready · no tests to prove it with/)).toBeInTheDocument()
+  })
 })

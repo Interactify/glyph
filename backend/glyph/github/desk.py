@@ -26,7 +26,8 @@ import os
 import time
 import traceback
 
-from glyph.github.desk_checkout import DeskCheckoutError, desk_checkout, prepare_dependencies
+from glyph.github.desk_checkout import DeskCheckoutError, desk_checkout
+from glyph.github.desk_recipe import env_at
 from glyph.github.desk_fix import FIXING, FOUND, PROPOSED, SHIPPED, FixStage, braked
 from glyph.github.desk_policy import WRITE_PERMISSIONS
 from glyph.github.desk_report import Checked, check_report, parse_marker, render_claim, render_comment
@@ -169,6 +170,8 @@ class IssueDesk:
         self.beta = BetaStage(self)
         from glyph.github.desk_hunt import HuntStage
         self.hunt = HuntStage(self)
+        from glyph.github.desk_setup import SetupStage
+        self.setup = SetupStage(self)
         self.sign_in = None                # desk_accounts' default headless sign-in; tests replace it
 
     # ---- who the desk listens to ----------------------------------------------------------------
@@ -291,6 +294,14 @@ class IssueDesk:
             # judged a beta that changed under it). The run starts once beta stands still — the rows the
             # deploy moves to beta-testing first.
             return
+        # A repository is set up the way it says before anything runs in a copy of it (1/1 2027).
+        for repo in repos:
+            try:
+                if await self._has_work(repo) and await self.setup.status(mgr, repo) == "due":
+                    self._start_job(self.setup.run(mgr, repo))
+                    return
+            except KeyError:
+                continue
         # Finish what is started before starting anything new: a beta test, then a fix, then a new
         # investigation.
         for repo in repos:
@@ -305,7 +316,7 @@ class IssueDesk:
                     self._start_job(self.beta.run(mgr, repo, row, instance))
                     return
         for repo in repos:
-            if repo.get("desk_mode") != "fix" or braked(repo):
+            if repo.get("desk_mode") != "fix" or braked(repo) or await self.setup.missing(repo["slug"]):
                 continue
             rows = await self.db.list_desk_issues(repo["slug"], state="queued-fix")
             for row in sorted(rows, key=lambda r: r["number"]):
@@ -328,9 +339,16 @@ class IssueDesk:
                     self._start_job(self._investigate(mgr, repo, row, claim, instance))
                     return
         # Nothing waits: Glyph looks for bugs itself — one part, on beta, as its own ordinary user.
-        job = await self.hunt.next(mgr, [r for r in repos if not braked(r)])
+        job = await self.hunt.next(mgr, [r for r in repos if not braked(r) and not await self.setup.missing(r["slug"])])
         if job is not None:
             self._start_job(self.hunt.run(mgr, *job, instance))
+
+    async def _has_work(self, repo: dict) -> bool:
+        fixing = repo.get("desk_mode") == "fix"
+        if fixing and repo.get("desk_hunt") and not braked(repo):
+            return True
+        wanted = {"queued", *(["beta-testing"] if fixing else []), *(["queued-fix"] if fixing and not braked(repo) else [])}
+        return any(r["state"] in wanted for r in await self.db.list_desk_issues(repo["slug"]))
 
     async def _queue(self, mgr, repo: dict, bot: str) -> None:
         slug = repo["slug"]
@@ -547,7 +565,8 @@ class IssueDesk:
             ctx = self.start_app(f"desk:{repo['slug']}", [(part, path)],
                                  project_dir=os.path.join(self.home, "desk-runs", repo["slug"]),
                                  smoke=default_smoke, run_command=run_argv, live_roots=live_roots,
-                                 start_compose=start_compose, container_urls=container_urls)
+                                 start_compose=start_compose, container_urls=container_urls,
+                                 env=env_at(path))
             run = await ctx.__aenter__()
         except Exception as e:                            # noqa: BLE001 — the reason goes to the run
             why = f"{type(e).__name__}: {e}"
@@ -623,7 +642,8 @@ class IssueDesk:
             except DeskCheckoutError as e:
                 stopped = e.reason
             if not stopped:
-                setup = await prepare_dependencies(path)
+                setup, why = await self.setup.prepare(repo, path)
+                setup = setup or f"this copy could not be set up ({why[:600]}) — a check may fail for that reason, not the issue's"
                 async with self._investigation_app(repo, path) as (url, why, accounts):
                     from glyph.tools.repo_check import RepoCheckTool
                     checks = [c["name"] for c in RepoCheckTool(root=path).available()]
@@ -801,6 +821,7 @@ class IssueDesk:
         await self.deploy.recover(mgr, repos, instance)
         for repo in repos:
             await self.fix.recover(mgr, repo, instance)
+            await self.setup.recover(repo)
             for row in await self.db.list_desk_issues(repo["slug"], state="investigating"):
                 sid = row.get("session_id") or ""
                 s = await self.db.get_session(sid) if sid else None

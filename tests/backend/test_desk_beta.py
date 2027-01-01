@@ -12,7 +12,7 @@ from glyph.github.desk import IssueDesk
 from glyph.github.desk_report import parse_marker
 from glyph.knowledge.surfaces import Account, dump
 from glyph.persistence.db import Database
-from tests.backend.desk_fakes import NOW, FakeEngine, FakeGH, fake_app
+from tests.backend.desk_fakes import NOW, FakeEngine, FakeGH, already_set_up, fake_app  # noqa: F401
 
 FAIL = {"passed": False, "summary": "still broken on beta", "findings": [
     {"claim": "Saving still fails on beta", "evidence": [{"kind": "command", "quote": "PASS saving works again"}]}]}
@@ -195,18 +195,18 @@ async def test_a_desk_run_skips_the_generic_verifier(env):
     assert env.engine.enqueued[sid].get("verify") is False
 
 
-async def test_beta_prepares_dependencies_and_tells_tester_its_copy(env):
+async def test_beta_sets_its_copy_up_and_tells_tester_its_copy(env):
     prepared = []
 
-    async def prep(path):
+    async def prep(repo, path):
         prepared.append(path)
-        return "dependencies installed with `npm ci`"
-    env.desk.beta.prepare_deps = prep
+        return "this copy is set up: Node 22 (.nvmrc)", ""
+    env.desk.setup.prepare = prep
     await run(env)
     assert len(prepared) == 1 and prepared[0].endswith("copy-beta-3")
     text = env.engine.runs[0][2]
     assert f"Your copy of the deployed branch is `{prepared[0]}`, at m3." in text
-    assert "Setup of the copy: dependencies installed with `npm ci`." in text
+    assert "Setup of the copy: this copy is set up: Node 22 (.nvmrc)." in text
     assert "Checks you may run with `repo_check`:" in text
     assert "create one through the app UI" in text and "Change no code." in text
 

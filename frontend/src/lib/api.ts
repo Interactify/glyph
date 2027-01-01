@@ -180,8 +180,14 @@ export type DeskRepoView = {
   slug: string; mode: DeskMode; hunt?: boolean; scope: 'all' | 'new'; branch: string; checked_at: number | null
   ok: boolean | null; error: string; seen: number; issues: DeskIssue[]; skipped: DeskSkip[]
   app?: DeskApp | null
+  setup?: DeskSetup | null
   /** Fixes given up in a row, once enough of them made Glyph stop starting new ones; else 0. */
   braked?: number
+}
+/** How Glyph sets this repository up for its runs: what its files asked for, and what proved it. */
+export type DeskSetup = {
+  state: 'ready' | 'missing' | 'running'; why: string; versions: { what: string; file: string }[]
+  passed: number; failed: number; no_tests: boolean; checks?: string[]; at: number | null; session_id: string
 }
 // How the app came up for the desk's last run of a repository (memory only on the server).
 export type DeskApp = { at: number; url: string; why: string; containers_down?: string[] }
@@ -1251,6 +1257,9 @@ export const api = {
   },
   async triggerHunt(slug: string): Promise<{ ok: boolean; queued?: boolean; busy?: boolean; status?: DeskHuntStatus | null; error?: string }> {
     return (await apiFetch(`${API}/api/github/repos/${slug}/hunts/now`, { method: 'POST' })).json()
+  },
+  async retrySetup(slug: string): Promise<{ ok: boolean; error?: string }> {
+    return (await apiFetch(`${API}/api/github/repos/${slug}/setup/retry`, { method: 'POST' })).json()
   },
   async setDeskContainers(projectId: string, allowed: boolean) {
     await apiFetch(`${API}/api/projects/${projectId}`, json('PATCH', { desk_start_containers: allowed }))

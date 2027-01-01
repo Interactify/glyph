@@ -425,6 +425,11 @@ class Database:
             "CREATE TABLE IF NOT EXISTS desk_deploy_run (id TEXT PRIMARY KEY, deploy_id TEXT, started_at REAL, "
             "ended_at REAL, exit_code INTEGER, commits TEXT DEFAULT '{}', issues TEXT DEFAULT '[]', "
             "tail TEXT DEFAULT '', state TEXT DEFAULT 'running')",
+            # How the desk sets a repository up (github/desk_setup.py): the recipe (JSON), what proved it,
+            # why it is missing, and a digest of the files it rests on.
+            "CREATE TABLE IF NOT EXISTS desk_setup (slug TEXT PRIMARY KEY, state TEXT DEFAULT 'due', "
+            "recipe TEXT DEFAULT '', proof TEXT DEFAULT '', why TEXT DEFAULT '', fingerprint TEXT DEFAULT '', "
+            "session_id TEXT DEFAULT '', at REAL)",
             "CREATE TABLE IF NOT EXISTS desk_hunt (slug TEXT, part TEXT, last_at REAL, result TEXT DEFAULT '', "
             "PRIMARY KEY (slug, part))",
             # autopilot: one row per project — the autonomous improvement loop's control + live counters.
@@ -2055,6 +2060,21 @@ class Database:
         cur = await self.conn.execute("SELECT * FROM desk_hunt WHERE slug = ? ORDER BY part", (slug,))
         return [dict(r) for r in await cur.fetchall()]
 
+    async def get_desk_setup(self, slug: str) -> dict | None:
+        cur = await self.conn.execute("SELECT * FROM desk_setup WHERE slug = ?", (slug,))
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+    async def put_desk_setup(self, slug: str, **fields) -> None:
+        """Create the row or change only the fields given."""
+        bad = set(fields) - {"state", "recipe", "proof", "why", "fingerprint", "session_id", "at"}
+        if bad:
+            raise ValueError(f"desk_setup has no {sorted(bad)}")
+        await self.conn.execute("INSERT OR IGNORE INTO desk_setup (slug) VALUES (?)", (slug,))
+        for k, v in fields.items():
+            await self.conn.execute(f"UPDATE desk_setup SET {k} = ? WHERE slug = ?", (v, slug))
+        await self.conn.commit()
+
     async def desk_instance_id(self) -> str:
         """This Glyph's id on GitHub claims — made once, kept. Several Glyphs may watch one repo."""
         have = await self.get_setting("desk_instance_id")
@@ -2145,6 +2165,7 @@ class Database:
             ("DELETE FROM github_watched WHERE slug = ?", (f"desk:{slug}",)),
             ("DELETE FROM issue_desk WHERE slug = ?", (slug,)),
             ("DELETE FROM desk_hunt WHERE slug = ?", (slug,)),
+            ("DELETE FROM desk_setup WHERE slug = ?", (slug,)),
             ("DELETE FROM github_reviewed WHERE slug = ?", (slug,)),
             ("DELETE FROM improve_autopilot WHERE project_id = ?", (project_id,)),
             ("DELETE FROM improve_config WHERE project_id = ?", (project_id,)),
